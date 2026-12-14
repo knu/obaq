@@ -49,6 +49,7 @@ export class VaultFile {
   mtime: Date;
   properties: Record<string, unknown>;
   tags: string[];
+  #frontmatter: Record<string, unknown>;
   private linkResolver: () => Link[] = () => [];
   private embedResolver: () => Link[] = () => [];
   private backlinkResolver: () => Link[] = () => [];
@@ -62,6 +63,7 @@ export class VaultFile {
     ctime: Date;
     mtime: Date;
     properties: Record<string, unknown>;
+    frontmatter?: Record<string, unknown>;
     tags: string[];
   }) {
     this.name = options.name;
@@ -72,7 +74,12 @@ export class VaultFile {
     this.ctime = options.ctime;
     this.mtime = options.mtime;
     this.properties = options.properties;
+    this.#frontmatter = options.frontmatter ?? options.properties;
     this.tags = options.tags;
+  }
+
+  get frontmatter(): Record<string, unknown> {
+    return this.#frontmatter;
   }
 
   setLinkResolver(resolver: () => Link[]) {

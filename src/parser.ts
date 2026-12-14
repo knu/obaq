@@ -86,10 +86,10 @@ async function scanDirectory(
         }
       }
 
-      const titleDefault = relativePath;
-      if (frontmatter.title === undefined) {
-        frontmatter.title = titleDefault;
-      }
+      const properties =
+        frontmatter.title === undefined
+          ? { ...frontmatter, title: relativePath }
+          : frontmatter;
 
       const fileTags = extractFileTags(
         frontmatter,
@@ -195,17 +195,18 @@ async function scanDirectory(
         size: stats.size,
         ctime: stats.birthtime,
         mtime: stats.mtime,
-        properties: frontmatter,
+        properties,
+        frontmatter,
         tags: fileTags,
       });
       fileObj.setLinkResolver(extractLinks);
       fileObj.setEmbedResolver(extractEmbeds);
 
       const obsidianFile: ObsidianFile = {
-        ...frontmatter,
+        ...properties,
         file: fileObj as ObsidianFile["file"],
         content,
-        note: frontmatter,
+        note: properties,
       };
 
       files.push(obsidianFile);

@@ -174,6 +174,40 @@ test("inline Bases YAML is detected and retains its JSON default", async (t) => 
   ]);
 });
 
+test("DataviewJS renders note links without the Markdown extension", async (t) => {
+  const { vault } = await makeVault(t);
+  await writeFile(join(vault, "Notes", "Next.md"), "# Next");
+  const result = obaq(vault, [
+    "-e",
+    [
+      'const { file, title } = dv.page("Notes/Next.md");',
+      'dv.paragraph(dv.fileLink(file.path, false, "Notes / " + (title ?? file.name)));',
+      'dv.list([file.path, file.link.path, dv.page(file.link).file.name, dv.page("Notes/2025-04-03").title]);',
+      'dv.table(["Heading", "Block", "Image"], [[dv.sectionLink(file.path, "Next"), dv.blockLink(file.path, "entry"), dv.fileLink("Notes/Map.png", true)]]);',
+    ].join("\n"),
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^\[\[Notes\/Next\|Notes \/ Next\]\]$/m);
+  assert.match(
+    result.stdout,
+    /- Notes\/Next\.md\n- Notes\/Next\.md\n- Next\n- Project/
+  );
+  assert.match(result.stdout, /\[\[Notes\/Next#Next\]\]/);
+  assert.match(result.stdout, /\[\[Notes\/Next#\^entry\]\]/);
+  assert.match(result.stdout, /!\[\[Notes\/Map\.png\]\]/);
+  const bases = obaq(vault, [
+    "-e",
+    [
+      'filters: file.path == "Notes/Next.md"',
+      "views: [{type: table, name: Notes, order: [note.title]}]",
+    ].join("\n"),
+  ]);
+  assert.equal(bases.status, 0, bases.stderr);
+  assert.deepEqual(JSON.parse(bases.stdout).rows, [
+    { "note.title": "Notes/Next.md" },
+  ]);
+});
+
 test("DataviewJS reports errors with the block location and confines vault reads", async (t) => {
   const { root, vault } = await makeVault(t);
   await writeFile(join(root, "outside.txt"), "outside");

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1
+- Render DataviewJS wikilinks to Markdown notes without the filename extension.
+- Use actual frontmatter for DataviewJS page titles so scripts can fall back to the note name.
+
 ## 1.3.0
 - Run DataviewJS against a vault from `-e` or fenced blocks in Markdown.
 - Use `-l` to choose which query languages to run.  Markdown processing enables Bases and DataviewJS by default.  Use `-l bases` for untrusted input.

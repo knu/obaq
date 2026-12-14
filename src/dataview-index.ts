@@ -19,10 +19,7 @@ export class DataviewLink extends Link {
   }
 
   override get markdownPath() {
-    const anchor = this.type === "block" ? "#^" : "#";
-    return this.subpath === undefined
-      ? this.path
-      : this.path + anchor + this.subpath;
+    return this.withAnchor(this.path.replace(/\.md$/i, ""));
   }
 
   override get isEmbed() {
@@ -30,11 +27,16 @@ export class DataviewLink extends Link {
   }
 
   valueOf() {
-    return this.markdownPath;
+    return this.withAnchor(this.path);
   }
 
   markdown() {
     return this.toString();
+  }
+
+  private withAnchor(path: string) {
+    if (this.subpath === undefined) return path;
+    return path + (this.type === "block" ? "#^" : "#") + this.subpath;
   }
 }
 
@@ -260,7 +262,10 @@ function makePage(note: ObsidianFile): DataviewPage {
     fields,
     tasks
   );
-  const frontmatter = metadataValue(file.properties) as Record<string, unknown>;
+  const frontmatter = metadataValue(file.frontmatter) as Record<
+    string,
+    unknown
+  >;
   const properties = Object.entries(frontmatter);
   for (const [key, values] of fields) {
     const all = Object.hasOwn(frontmatter, key)
