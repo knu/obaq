@@ -1,6 +1,6 @@
 # obaq-mode
 
-`obaq-mode` renders Obsidian Bases ` ```base ` code blocks by invoking the `obaq` CLI.  Rendered output is read-only and can be toggled per block or for all blocks.
+`obaq-mode` renders Obsidian Bases and DataviewJS code blocks by invoking the `obaq` CLI.  Rendered output is read-only and can be toggled per block or for all blocks.
 
 ## Requirements
 
@@ -41,7 +41,8 @@ Key bindings (in `gfm-view-mode` via `obaq-view-mode`):
 
 - `obaq-mode-command`
 
-  Path or command name for the `obaq` CLI.
+  Absolute path or executable name on `exec-path` for the `obaq` CLI.
+  Set this in your own Emacs configuration.
 
 - `obaq-mode-format`
 
@@ -62,6 +63,19 @@ Key bindings (in `gfm-view-mode` via `obaq-view-mode`):
   Automatically enter `obaq-view-mode` when enabling
   `obaq-buffer-mode` and renderable blocks are present.  Auto-enter
   runs once per buffer, even across major mode changes.
+
+## DataviewJS
+
+DataviewJS is disabled by default in Emacs.  Use a DataviewJS-capable `obaq` CLI and set the absolute paths of trusted local vault roots in your Emacs configuration.
+
+```elisp
+(setq obaq-dataviewjs-trusted-vaults '("~/Notes/Personal"))
+```
+
+The usual view, toggle, and refresh commands then render top-level, triple-backtick `dataviewjs` fences.  Automatic rendering and refreshes after saves and reverts can also run scripts.
+File-local variables and `.dir-locals.el` cannot add a vault to this list.
+
+Trust every note and custom `dv.view()` script that may be executed in an enabled vault.  DataviewJS runs with the CLI's privileges, including access to local files and the network.  Keep shared or imported notes in vaults outside the list unless you trust their code.  Node's `vm` module provides no security boundary for untrusted scripts.  [Node.js VM documentation](https://nodejs.org/api/vm.html)
 
 ## License
 

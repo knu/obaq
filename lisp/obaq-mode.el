@@ -1,4 +1,4 @@
-;;; obaq-mode.el --- Render Obsidian Base blocks -*- lexical-binding: t; -*-
+;;; obaq-mode.el --- Render Obsidian query blocks -*- lexical-binding: t; -*-
 
 ;; Copyright (c) 2026 Akinori Musha
 ;;
@@ -33,7 +33,7 @@
 
 ;;; Commentary:
 
-;; Render ```base code blocks in Obsidian notes by invoking the obaq CLI.
+;; Render Bases and trusted DataviewJS blocks by invoking the obaq CLI.
 ;; The rendered output is read-only, and toggled on/off by commands.
 ;; This package expects obsidian.el and markdown-mode to be installed.
 
@@ -53,13 +53,23 @@
   :prefix "obaq-")
 
 (defcustom obaq-mode-command "obaq"
-  "Command name or path for the obaq CLI."
+  "Executable name on `exec-path' or absolute path to the obaq CLI."
   :type 'string
   :group 'obaq)
 
 (defcustom obaq-mode-format "markdown"
-  "Output format to render base blocks."
+  "Output format for rendered query blocks."
   :type 'string
+  :group 'obaq)
+
+(defcustom obaq-dataviewjs-trusted-vaults nil
+  "Local vault roots where obaq-mode may execute DataviewJS.
+Set this in your own Emacs configuration.  File- and directory-local
+values are ignored.  DataviewJS runs with the CLI's privileges and
+may run automatically in a trusted vault, including when refreshing
+rendered blocks after a save or revert."
+  :type '(repeat directory)
+  :risky t
   :group 'obaq)
 
 (defcustom obaq-enable-code-block-formatter-p nil
@@ -116,33 +126,112 @@ for rendered content."
 
 (defun obaq-mode--resolve-command ()
   "Return the resolved obaq command path."
-  (if (file-name-absolute-p obaq-mode-command)
-      obaq-mode-command
-    (let ((root (locate-dominating-file (obaq-mode--buffer-path) "package.json")))
-      (if root
-          (expand-file-name obaq-mode-command root)
-        obaq-mode-command))))
+  (let ((command (default-value 'obaq-mode-command)))
+    (cond
+     ((file-name-absolute-p command) command)
+     ((file-name-directory command)
+      (user-error "Use an absolute path for obaq-mode-command"))
+     (t
+      (let ((exec-path (cl-remove-if-not
+                        (lambda (dir)
+                          (and dir (file-name-absolute-p dir)))
+                        (default-value 'exec-path))))
+        (or (executable-find command)
+            (user-error "Obaq executable not found: %s" command)))))))
 
-(defun obaq-mode--base-blocks ()
-  "Return a list of base block plists in the current buffer."
+(defun obaq-mode--trusted-dataviewjs-vault ()
+  "Return the trusted local vault root for the current note, or nil."
+  (let ((trusted (default-value 'obaq-dataviewjs-trusted-vaults))
+        (vault (bound-and-true-p obsidian-directory)))
+    (when (and trusted vault buffer-file-name
+               (not (file-remote-p vault))
+               (not (file-remote-p buffer-file-name)))
+      (condition-case nil
+          (let* ((locate-dominating-stop-dir-regexp "\\`\\'")
+                 (start (file-name-as-directory (file-truename vault)))
+                 ;; Match the CLI's search for a nonempty .obsidian directory.
+                 (root (or (locate-dominating-file
+                            start
+                            (lambda (dir)
+                              (let ((config (expand-file-name ".obsidian" dir)))
+                                (and (file-directory-p config)
+                                     (directory-files config nil
+                                                      directory-files-no-dot-files-regexp
+                                                      t)))))
+                           start)))
+            (when (and (file-in-directory-p buffer-file-name root)
+                       (cl-some (lambda (dir)
+                                  (and (file-name-absolute-p dir)
+                                       (not (file-remote-p dir))
+                                       (file-equal-p dir root)))
+                                trusted))
+              root))
+        (file-error nil)))))
+
+(defconst obaq-mode--query-fence-regexp
+  "^```[ \t]*\\(base\\|dataviewjs\\)\\(?:[ \t].*\\)?$")
+
+(defun obaq-mode--html-literal-regions ()
+  "Return the bounds of Markdown HTML literal blocks in the buffer."
   (save-excursion
     (goto-char (point-min))
-    (let (blocks)
-      (while (re-search-forward "^```[ \t]*base\\b.*$" nil t)
-        (let ((block-start (match-beginning 0)))
-          (forward-line 1)
-          (let ((content-start (point)))
-            (if (re-search-forward "^```[ \t]*$" nil t)
-                (let* ((content-end (match-beginning 0))
-                       (block-end (match-end 0)))
-                  (push (list :start block-start
-                              :end block-end
-                              :content (buffer-substring-no-properties
-                                        content-start content-end)
-                              :raw (buffer-substring-no-properties
-                                    block-start block-end))
-                        blocks))
-              (goto-char (point-max))))))
+    (let ((case-fold-search t)
+          regions)
+      ;; Markdown mode marks fences inside these raw HTML blocks as code.
+      (while (re-search-forward
+              "^ \\{0,3\\}<\\(pre\\|script\\|style\\|textarea\\)\\(?:[ \t>]\\|$\\)" nil t)
+        (let ((start (match-beginning 0))
+              (close (concat "</" (match-string-no-properties 1) "[ \t]*>")))
+          (unless (or (get-text-property start 'markdown-gfm-code)
+                      (get-text-property start 'markdown-fenced-code)
+                      (get-text-property start 'markdown-comment)
+                      (get-text-property start 'obaq-rendered))
+            (push (cons start (if (re-search-forward close nil t)
+                                  (point)
+                                (goto-char (point-max))))
+                  regions))))
+      regions)))
+
+(defun obaq-mode--query-blocks ()
+  "Return base and allowed DataviewJS block plists in the buffer."
+  (save-excursion
+    (goto-char (point-min))
+    (let ((trusted-vault (obaq-mode--trusted-dataviewjs-vault))
+          (case-fold-search nil)
+          literal-regions blocks)
+      (when trusted-vault
+        (save-restriction
+          (widen)
+          (syntax-propertize (point-max))
+          (setq literal-regions (obaq-mode--html-literal-regions))))
+      (while (re-search-forward obaq-mode--query-fence-regexp nil t)
+        (let ((block-start (match-beginning 0))
+              (lang (match-string-no-properties 1)))
+          (when (and (not (get-text-property block-start 'obaq-rendered))
+                     (or (equal lang "base")
+                         (and trusted-vault
+                              (get-text-property block-start 'markdown-gfm-block-begin)
+                              (not (get-text-property block-start 'markdown-comment))
+                              (not (cl-some
+                                    (lambda (region)
+                                      (<= (car region) block-start (cdr region)))
+                                    literal-regions)))))
+            (forward-line 1)
+            (let ((content-start (point)))
+              (if (re-search-forward "^```[ \t]*$" nil t)
+                  (let ((content-end (match-beginning 0))
+                        (block-end (match-end 0)))
+                    (when (or (equal lang "base")
+                              (get-text-property content-end 'markdown-gfm-block-end))
+                      (push (list :start block-start
+                                  :end block-end
+                                  :lang lang
+                                  :content (buffer-substring-no-properties
+                                            content-start content-end)
+                                  :raw (buffer-substring-no-properties
+                                        block-start block-end))
+                            blocks)))
+                (goto-char (point-max)))))))
       (nreverse blocks))))
 
 (defun obaq-mode--formatter-info (line)
@@ -152,7 +241,7 @@ for rendered content."
          (let ((lang (match-string 1 line))
                (attrs (match-string 2 line)))
            (and (not (string-empty-p lang))
-                (not (string= lang "base"))
+                (not (member (downcase lang) '("base" "dataviewjs")))
                 (string-match "\\bformatter=\\([A-Za-z0-9_.-]+\\)\\b" attrs)
                 (list :lang lang
                       :formatter (match-string 1 attrs)
@@ -168,7 +257,8 @@ for rendered content."
                (line (buffer-substring-no-properties
                       (line-beginning-position)
                       (line-end-position))))
-          (when-let* ((info (obaq-mode--formatter-info line)))
+          (when-let* (((not (get-text-property block-start 'obaq-rendered)))
+                      (info (obaq-mode--formatter-info line)))
             (forward-line 1)
             (let ((content-start (point)))
               (if (re-search-forward "^```[ \t]*$" nil t)
@@ -196,8 +286,8 @@ for rendered content."
                 blocks)))
 
 (defun obaq-mode--block-at-point ()
-  "Return the base block plist at point, or nil."
-  (obaq-mode--block-at-point-in (obaq-mode--base-blocks)))
+  "Return the renderable query block at point, or nil."
+  (obaq-mode--block-at-point-in (obaq-mode--query-blocks)))
 
 (defun obaq-mode--formatter-block-at-point ()
   "Return the formatter block plist at point, or nil."
@@ -207,7 +297,7 @@ for rendered content."
   "Return the formatter command path for FORMATTER in VAULT."
   (expand-file-name (concat ".bin/" formatter) vault))
 
-(defun obaq-mode--format-block (block)
+(cl-defun obaq-mode--format-block (block)
   "Render formatter BLOCK by invoking the formatter command."
   (let* ((content (plist-get block :content))
          (formatter (plist-get block :formatter))
@@ -239,25 +329,32 @@ for rendered content."
 
 (defun obaq-mode--render-block (block)
   "Render BLOCK by invoking the obaq CLI."
-  (let* ((content (plist-get block :content))
-         (temp-file (make-temp-file "obaq" nil ".base"))
+  (let* ((dataviewjs (equal (plist-get block :lang) "dataviewjs"))
+         (vault (if dataviewjs
+                    (or (obaq-mode--trusted-dataviewjs-vault)
+                        (user-error "DataviewJS is disabled outside trusted vaults"))
+                  obsidian-directory))
          (command (obaq-mode--resolve-command))
          (title-width (if (obaq-mode--rendering-as-view-p) "title" "markup"))
-         (vault obsidian-directory)
-         (buffer-path (obaq-mode--buffer-path))
-         (default-directory (file-name-directory buffer-path)))
+         (buffer-path (if dataviewjs
+                          (file-truename (obaq-mode--buffer-path))
+                        (obaq-mode--buffer-path)))
+         (default-directory (file-name-directory buffer-path))
+         (process-environment (default-value 'process-environment))
+         (temp-file (make-temp-file "obaq" nil (if dataviewjs ".dvjs" ".base"))))
     (unwind-protect
         (progn
           (with-temp-file temp-file
-            (insert content))
+            (insert (plist-get block :content)))
           (with-temp-buffer
             (let ((exit-code
-                   (process-file command nil (list (current-buffer) t) nil
-                                 "-d" vault
-                                 "-e" (concat "@" temp-file)
-                                 "-f" obaq-mode-format
-                                 "--title-width" title-width
-                                 "--this" buffer-path)))
+                   (apply #'process-file command nil (list (current-buffer) t) nil
+                          "-d" vault
+                          "-e" (concat "@" temp-file)
+                          "-f" obaq-mode-format
+                          "--title-width" title-width
+                          "--this" buffer-path
+                          (when dataviewjs '("-l" "dataviewjs")))))
               (if (eql exit-code 0)
                   (buffer-string)
                 (error "Obaq failed: %s" (string-trim (buffer-string)))))))
@@ -391,9 +488,10 @@ In view modes, re-enters the major mode.  Otherwise, fontifies the region."
          (insert raw)
          (obaq-mode--refresh-display start (point)))))))
 
-(defun obaq-mode--raw-base-block-p (raw)
-  "Return non-nil if RAW starts with a base code fence."
-  (and raw (string-match-p "^```[ \t]*base\\b" raw)))
+(defun obaq-mode--raw-query-block-p (raw)
+  "Return non-nil if RAW starts with a query code fence."
+  (let ((case-fold-search nil))
+    (and raw (eq (string-match obaq-mode--query-fence-regexp raw) 0))))
 
 (defun obaq-mode--raw-formatter-block-p (raw)
   "Return non-nil if RAW starts with a formatter code fence."
@@ -433,7 +531,7 @@ This function is added to `write-contents-functions'."
 
 ;;;###autoload
 (defun obaq-mode-restore-all ()
-  "Restore all rendered base blocks in the current buffer."
+  "Restore all rendered blocks in the current buffer."
   (interactive)
   (when-let* ((regions (obaq-mode--rendered-regions)))
     (dolist (region (reverse regions))
@@ -449,7 +547,7 @@ For formatter blocks, apply only if rendering succeeds."
 
 (defun obaq-mode--all-renderable-blocks ()
   "Return all renderable blocks sorted by position descending."
-  (let ((blocks (obaq-mode--base-blocks))
+  (let ((blocks (obaq-mode--query-blocks))
         (formatter-blocks (and obaq-enable-code-block-formatter-p
                                (obaq-mode--formatter-blocks))))
     (sort (append blocks formatter-blocks)
@@ -458,20 +556,20 @@ For formatter blocks, apply only if rendering succeeds."
                (plist-get right :start))))))
 
 (defun obaq-mode--render-all ()
-  "Render all base blocks in the current buffer."
+  "Render all renderable blocks in the current buffer."
   (dolist (block (obaq-mode--all-renderable-blocks))
     (obaq-mode--render-block-auto block)))
 
 ;;;###autoload
 (defun obaq-mode-renderable-blocks-exist-p ()
   "Return non-nil if the current buffer has renderable blocks."
-  (and (or (obaq-mode--base-blocks)
+  (and (or (obaq-mode--query-blocks)
            (and obaq-enable-code-block-formatter-p
                 (obaq-mode--formatter-blocks)))
        t))
 
 (defun obaq-mode--renderable-block-at-point ()
-  "Return the renderable block (base or formatter) at point, or nil."
+  "Return the renderable query or formatter block at point, or nil."
   (or (obaq-mode--block-at-point)
       (and obaq-enable-code-block-formatter-p
            (obaq-mode--formatter-block-at-point))))
@@ -490,7 +588,7 @@ With prefix argument ALL, toggle all blocks in the buffer."
      ((when-let* ((block (obaq-mode--renderable-block-at-point)))
         (obaq-mode--render-block-auto block)
         t))
-     (t (user-error "No base or formatter block at point")))))
+     (t (user-error "No renderable block at point")))))
 
 ;;;###autoload
 (defun obaq-mode-restore-block (&optional all)
@@ -518,12 +616,12 @@ With prefix argument ALL, refresh all blocks in the buffer."
             (goto-char start)
             (if-let* ((block (obaq-mode--renderable-block-at-point)))
                 (obaq-mode--render-block-auto block)
-              (user-error "No base or formatter block at point"))))
+              (user-error "No renderable block at point"))))
         t))
      ((when-let* ((block (obaq-mode--renderable-block-at-point)))
         (obaq-mode--render-block-auto block)
         t))
-     (t (user-error "No base or formatter block at point")))))
+     (t (user-error "No renderable block at point")))))
 
 ;;;###autoload
 (defun obaq-mode-toggle-all ()
@@ -548,19 +646,19 @@ If all blocks are replaced, restore all.  Otherwise, replace all."
   "Refresh all renderable blocks in the current buffer."
   (interactive)
   (let* ((regions (obaq-mode--rendered-regions))
-         (base-regions (cl-remove-if-not
-                        (lambda (region)
-                          (obaq-mode--raw-base-block-p (plist-get region :raw)))
-                        regions)))
+         (query-regions (cl-remove-if-not
+                         (lambda (region)
+                           (obaq-mode--raw-query-block-p (plist-get region :raw)))
+                         regions)))
     (cond
      ((obaq-mode--rendering-as-view-p)
       (save-excursion
         (obaq-mode-restore-all)
         (obaq-mode--render-all)
         (obaq-mode--refresh-display (point-min) (point-max))))
-     (base-regions
+     (query-regions
       (save-excursion
-        (dolist (region (reverse base-regions))
+        (dolist (region (reverse query-regions))
           (let ((start (plist-get region :start)))
             (obaq-mode--restore-region region)
             (goto-char start)
@@ -569,8 +667,8 @@ If all blocks are replaced, restore all.  Otherwise, replace all."
         (obaq-mode--refresh-display (point-min) (point-max))))
      (regions
       (obaq-mode--refresh-display (point-min) (point-max))
-      (message "No base blocks to refresh in non-view mode"))
-     ((obaq-mode--base-blocks)
+      (message "No query blocks to refresh in non-view mode"))
+     ((obaq-mode--query-blocks)
       (save-excursion
         (obaq-mode--render-all)
         (obaq-mode--refresh-display (point-min) (point-max))))

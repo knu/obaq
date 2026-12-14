@@ -81,14 +81,14 @@
   (obaq-test-with-temp-buffer "# Test\n\n```base\ntest\n```\n"
     (cl-letf (((symbol-function 'obaq-mode--render-block)
                (lambda (block) "Rendered\n")))
-      (should (obaq-mode--base-blocks))
+      (should (obaq-mode--query-blocks))
       (should-not (obaq-mode--rendered-regions))
       (obaq-mode--render-all)
       (should (obaq-mode--rendered-regions))
-      (should-not (obaq-mode--base-blocks))
+      (should-not (obaq-mode--query-blocks))
       (obaq-mode-restore-all)
       (should-not (obaq-mode--rendered-regions))
-      (should (obaq-mode--base-blocks)))))
+      (should (obaq-mode--query-blocks)))))
 
 (ert-deftest obaq-test-view-mode-render ()
   "Test rendering in view mode."
@@ -182,7 +182,7 @@
                      (insert original-content)))))
         (obaq-mode--render-all)
         (should (obaq-mode--rendered-regions))
-        (should (= 0 (length (obaq-mode--base-blocks))))
+        (should (= 0 (length (obaq-mode--query-blocks))))
         (let ((initial-render-count render-count))
           (obaq-mode--write-contents)
           (should (> render-count initial-render-count))
@@ -251,7 +251,7 @@
 (ert-deftest obaq-test-base-blocks-detection ()
   "Test detection of base blocks."
   (obaq-test-with-temp-buffer "# Test\n\n```base\nquery1\n```\n\nText\n\n```base\nquery2\n```\n"
-    (let ((blocks (obaq-mode--base-blocks)))
+    (let ((blocks (obaq-mode--query-blocks)))
       (should (= 2 (length blocks)))
       (should (string= "query1\n" (plist-get (nth 0 blocks) :content)))
       (should (string= "query2\n" (plist-get (nth 1 blocks) :content))))))
@@ -340,7 +340,7 @@
       (search-forward "Rendered")
       (obaq-mode-toggle-block)
       (should-not (obaq-mode--rendered-regions))
-      (should (obaq-mode--base-blocks)))))
+      (should (obaq-mode--query-blocks)))))
 
 (ert-deftest obaq-test-replace-all ()
   "Test replacing all blocks."
@@ -348,16 +348,16 @@
     (cl-letf (((symbol-function 'obaq-mode--render-block)
                (lambda (block) "Rendered\n"))
               ((symbol-function 'obaq-mode--fontify-region) #'ignore))
-      (should (= 1 (length (obaq-mode--base-blocks))))
+      (should (= 1 (length (obaq-mode--query-blocks))))
       (obaq-mode-replace-all)
       (should (= 1 (length (obaq-mode--rendered-regions))))
-      (should-not (obaq-mode--base-blocks))
+      (should-not (obaq-mode--query-blocks))
       ;; Block does not include trailing newline, original newline remains
       (should (string= "# Test\n\nRendered\n\n# End\n"
                        (buffer-substring-no-properties (point-min) (point-max))))
       (obaq-mode-restore-all)
       (should-not (obaq-mode--rendered-regions))
-      (should (= 1 (length (obaq-mode--base-blocks)))))))
+      (should (= 1 (length (obaq-mode--query-blocks)))))))
 
 (ert-deftest obaq-test-insert-after-replaced-block ()
   "Test that text can be inserted after a replaced block."
@@ -411,7 +411,7 @@
       (search-forward "Rendered")
       (obaq-mode-restore-block)
       (should-not (obaq-mode--rendered-regions))
-      (should (obaq-mode--base-blocks)))))
+      (should (obaq-mode--query-blocks)))))
 
 (ert-deftest obaq-test-restore-block-error-when-not-rendered ()
   "Test that restore-block signals error when not on a rendered block."
@@ -429,15 +429,15 @@
               ((symbol-function 'obaq-mode--fontify-region) #'ignore))
       (obaq-mode-replace-all)
       (should (obaq-mode--rendered-regions))
-      (should-not (obaq-mode--base-blocks))
+      (should-not (obaq-mode--query-blocks))
       ;; Revert should preserve replaced state
       (revert-buffer t t)
       (should (obaq-mode--rendered-regions))
-      (should-not (obaq-mode--base-blocks))
+      (should-not (obaq-mode--query-blocks))
       ;; Should still be able to restore
       (obaq-mode-restore-all)
       (should-not (obaq-mode--rendered-regions))
-      (should (obaq-mode--base-blocks)))))
+      (should (obaq-mode--query-blocks)))))
 
 (ert-deftest obaq-test-revert-preserves-partial-replaced-state ()
   "Test that revert-buffer only re-renders previously replaced blocks."
@@ -450,11 +450,11 @@
       (search-forward "first")
       (obaq-mode-toggle-block)
       (should (= 1 (length (obaq-mode--rendered-regions))))
-      (should (= 1 (length (obaq-mode--base-blocks))))
+      (should (= 1 (length (obaq-mode--query-blocks))))
       ;; Revert should only re-render the first block
       (revert-buffer t t)
       (should (= 1 (length (obaq-mode--rendered-regions))))
-      (should (= 1 (length (obaq-mode--base-blocks)))))))
+      (should (= 1 (length (obaq-mode--query-blocks)))))))
 
 ;;; View mode tests
 
@@ -531,12 +531,105 @@
 
 (ert-deftest obaq-test-raw-block-type-detection ()
   "Test detection of block types from raw content."
-  (should (obaq-mode--raw-base-block-p "```base\nquery\n```"))
-  (should (obaq-mode--raw-base-block-p "```  base\nquery\n```"))
-  (should-not (obaq-mode--raw-base-block-p "```js\ncode\n```"))
+  (should (obaq-mode--raw-query-block-p "```base\nquery\n```"))
+  (should (obaq-mode--raw-query-block-p "```  base\nquery\n```"))
+  (should (obaq-mode--raw-query-block-p "```dataviewjs\ncode\n```"))
+  (should-not (obaq-mode--raw-formatter-block-p "```dataviewjs formatter=test\ncode\n```"))
+  (should-not (obaq-mode--raw-query-block-p "```js\ncode\n```"))
   (should (obaq-mode--raw-formatter-block-p "```js formatter=test\ncode\n```"))
   (should-not (obaq-mode--raw-formatter-block-p "```base\nquery\n```"))
   (should-not (obaq-mode--raw-formatter-block-p "```js\ncode\n```")))
+
+(ert-deftest obaq-test-dataviewjs-trust-is-global-and-path-bound ()
+  (let ((obaq-dataviewjs-trusted-vaults nil))
+    (obaq-test-with-temp-buffer "```dataviewjs\ndv.paragraph('Report');\n```\n"
+      (let* ((obsidian-directory (file-name-directory buffer-file-name))
+             (block (list :lang "dataviewjs" :content "dv.paragraph('Report');")))
+        (setq-local obaq-dataviewjs-trusted-vaults (list obsidian-directory))
+        (should-not (obaq-mode--trusted-dataviewjs-vault))
+        (should-not (obaq-mode--query-blocks))
+        (should-error (obaq-mode--render-block block) :type 'user-error)
+        (kill-local-variable 'obaq-dataviewjs-trusted-vaults)
+        (let ((obaq-dataviewjs-trusted-vaults (list obsidian-directory)))
+          (should (obaq-mode--trusted-dataviewjs-vault))
+          (let ((buffer-file-name (expand-file-name "../outside.md" obsidian-directory)))
+            (should-not (obaq-mode--trusted-dataviewjs-vault))))))))
+
+(ert-deftest obaq-test-dataviewjs-render-refresh-and-restore ()
+  (let ((source "```dataviewjs\ndv.paragraph('Report');\n```\n"))
+    (obaq-test-with-temp-buffer source
+      (let ((obsidian-directory (file-name-directory buffer-file-name))
+            (obaq-mode-command "/configured/bin/obaq")
+            (buffer-path (file-truename buffer-file-name))
+            (calls 0))
+        (let ((obaq-dataviewjs-trusted-vaults (list obsidian-directory)))
+          (cl-letf (((symbol-function 'syntax-propertize)
+                     (lambda (_end)
+                       ;; The mock GFM mode has no Markdown syntax engine.
+                       (with-silent-modifications
+                         (put-text-property 1 4 'markdown-gfm-block-begin t)
+                         (put-text-property (- (point-max) 4) (1- (point-max))
+                                            'markdown-gfm-block-end t))))
+                    ((symbol-function 'process-file)
+                     (lambda (command _infile _destination _display &rest args)
+                       (cl-incf calls)
+                       (let ((script (substring (cadr (member "-e" args)) 1)))
+                         (should (string-suffix-p ".dvjs" script))
+                         (should (equal (with-temp-buffer
+                                          (insert-file-contents script)
+                                          (buffer-string))
+                                        "dv.paragraph('Report');\n")))
+                       (should (equal (cadr (member "-l" args)) "dataviewjs"))
+                       (should (equal (cadr (member "--this" args)) buffer-path))
+                       (should (equal command "/configured/bin/obaq"))
+                       (insert "Report\n")
+                       0)))
+            (obaq-mode-replace-all)
+            (should (obaq-mode--rendered-regions))
+            (obaq-mode-refresh-all)
+            (should (= calls 2))
+            (obaq-mode-restore-all)
+            (should (equal (buffer-string) source))))))))
+
+(ert-deftest obaq-test-dataviewjs-checks-effective-vault-and-symlinks ()
+  (let ((sandbox (make-temp-file "obaq-vault-" t)))
+    (unwind-protect
+        (let* ((root (expand-file-name "vault" sandbox))
+               (config (expand-file-name ".obsidian" root))
+               (obsidian-directory (expand-file-name "notes" root))
+               (outside (expand-file-name "outside.md" sandbox))
+               (linked-note (expand-file-name "linked.md" obsidian-directory)))
+          (make-directory config t)
+          (make-directory obsidian-directory)
+          (write-region "{}" nil (expand-file-name "app.json" config) nil 'silent)
+          (write-region "# Outside" nil outside nil 'silent)
+          (make-symbolic-link outside linked-note)
+          (with-temp-buffer
+            (let ((obaq-dataviewjs-trusted-vaults (list obsidian-directory))
+                  (buffer-file-name (expand-file-name "inside.md" obsidian-directory)))
+              (should-not (obaq-mode--trusted-dataviewjs-vault)))
+            (let ((obaq-dataviewjs-trusted-vaults (list root))
+                  (buffer-file-name linked-note))
+              (should-not (obaq-mode--trusted-dataviewjs-vault)))))
+      (delete-directory sandbox t))))
+
+(ert-deftest obaq-test-command-ignores-buffer-local-override ()
+  (let ((obaq-mode-command "/configured/bin/obaq"))
+    (with-temp-buffer
+      (setq-local obaq-mode-command "/note/bin/obaq")
+      (should (equal (obaq-mode--resolve-command) "/configured/bin/obaq")))))
+
+(ert-deftest obaq-test-dataviewjs-skips-raw-html ()
+  (obaq-test-with-temp-buffer "<pre>\n```dataviewjs\nexample\n```\n</pre>\n"
+    (let ((obsidian-directory (file-name-directory buffer-file-name)))
+      (let ((obaq-dataviewjs-trusted-vaults (list obsidian-directory)))
+        (goto-char (point-min))
+        (forward-line 1)
+        ;; Mimic Markdown mode marking a fence inside a raw HTML block.
+        (put-text-property (point) (line-end-position) 'markdown-gfm-block-begin t)
+        (forward-line 2)
+        (put-text-property (point) (line-end-position) 'markdown-gfm-block-end t)
+        (should-not (obaq-mode--query-blocks))))))
 
 (provide 'obaq-mode-test)
 ;;; obaq-mode-test.el ends here
