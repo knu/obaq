@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert";
 import { parseVault } from "./parser.js";
 import { resolve } from "node:path";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 async function makeParserVault() {
@@ -12,6 +12,18 @@ async function makeParserVault() {
 }
 
 describe("parseVault", () => {
+  it("skips broken links without discarding other notes", async (t) => {
+    const vaultDir = await makeParserVault();
+    t.after(() => rm(vaultDir, { recursive: true, force: true }));
+    await symlink("Missing.md", join(vaultDir, "Broken.md"));
+    await writeFile(join(vaultDir, "Note.md"), "# Note");
+    const files = await parseVault(vaultDir);
+    assert.deepEqual(
+      files.map(({ file }) => file.path),
+      ["Note.md"]
+    );
+  });
+
   it("should parse markdown files from test vault", async () => {
     const files = await parseVault(resolve("test-vault"));
 

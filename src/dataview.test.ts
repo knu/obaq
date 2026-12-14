@@ -30,8 +30,14 @@ async function makeVault(t: import("node:test").TestContext) {
       "Score:: 4",
       "State:: ready",
       "",
-      "- [ ] Parent",
+      "## **Active** tasks",
+      "",
+      "- [ ] Parent [due:: 2025-04-04]",
       "  - [x] Child",
+      "",
+      "## Later",
+      "",
+      "- [ ] Follow up 📅 2025-04-06",
       "",
       "```js",
       "Score:: 99",
@@ -69,6 +75,8 @@ test("DataviewJS -e queries pages, inline metadata, links, tasks, and dates", as
       'dv.list(dv.pages("[[]]").file.path);',
       'dv.list(dv.pagePaths("outgoing([[2025-04-03]])"));',
       "dv.list(dv.pages().file.tasks.where(t => t.completed).text);",
+      "dv.list(page.file.tasks.where(t => t.due && /Active tasks/.test(t.section)).map(t => t.due.toISODate()));",
+      "dv.list(page.file.tasks.where(t => t.due && /Later/.test(t.section)).map(t => t.due.toISODate()));",
       "dv.paragraph(dv.current().file.name);",
     ].join("\n")
   );
@@ -82,6 +90,8 @@ test("DataviewJS -e queries pages, inline metadata, links, tasks, and dates", as
     { type: "list", values: ["Notes/2025-04-03.md"] },
     { type: "list", values: ["Dashboard.md"] },
     { type: "list", values: ["Child"] },
+    { type: "list", values: ["2025-04-04"] },
+    { type: "list", values: ["2025-04-06"] },
     { type: "element", tag: "p", value: "Dashboard" },
   ]);
 });

@@ -58,7 +58,19 @@ async function scanDirectory(
       const relativePath = relative(basePath, fullPath);
       const folderPath = dirname(relativePath);
       const fileName = basename(relativePath, extname(entry.name));
-      const stats = await stat(fullPath);
+      const stats = await stat(fullPath).catch(
+        (error: NodeJS.ErrnoException) => {
+          if (
+            error.code === "ENOENT" ||
+            error.code === "ENOTDIR" ||
+            error.code === "ELOOP"
+          ) {
+            return undefined;
+          }
+          throw error;
+        }
+      );
+      if (!stats?.isFile()) continue;
 
       let content = "";
       let frontmatter: Record<string, unknown> = {};

@@ -2,7 +2,7 @@ import { posix } from "node:path";
 import { types } from "node:util";
 import { DateTime } from "luxon";
 import { fromMarkdown } from "mdast-util-from-markdown";
-import type { Root, RootContent, ListItem } from "mdast";
+import type { Root, RootContent, ListItem, PhrasingContent } from "mdast";
 import { Link } from "./functions.js";
 import { DataArray } from "./data-array.js";
 import type { ObsidianFile } from "./types.js";
@@ -58,6 +58,8 @@ export interface DataviewTask {
   text: string;
   path: string;
   link: DataviewLink;
+  section: DataviewLink;
+  due?: DateTime;
   status: string;
   checked: boolean;
   completed: boolean;
@@ -147,14 +149,15 @@ function collectNoteData(
   content: string,
   link: DataviewLink,
   fields: Map<string, unknown[]>,
-  tasks: DataviewTask[]
+  tasks: DataviewTask[],
+  section = link
 ): DataviewTask[] {
   if (node.type === "listItem") {
     const position = tasks.length;
     const children = node.children.flatMap((child) =>
-      collectNoteData(child, content, link, fields, tasks)
+      collectNoteData(child, content, link, fields, tasks, section)
     );
-    const task = readTask(node, content, link, children);
+    const task = readTask(node, content, link, section, children);
     if (!task) return children;
     tasks.splice(position, 0, task);
     return [task];
@@ -174,18 +177,41 @@ function collectNoteData(
     }
     return [];
   }
-  return "children" in node &&
-    (node.type === "root" || node.type === "list" || node.type === "blockquote")
-    ? node.children.flatMap((child) =>
-        collectNoteData(child, content, link, fields, tasks)
-      )
-    : [];
+  if (
+    node.type !== "root" &&
+    node.type !== "list" &&
+    node.type !== "blockquote"
+  ) {
+    return [];
+  }
+  let currentSection = section;
+  return node.children.flatMap((child) => {
+    if (child.type === "heading") {
+      const heading = child.children.map(headingText).join("");
+      currentSection = new DataviewLink(
+        link.path,
+        false,
+        undefined,
+        "header",
+        heading
+      );
+      return [];
+    }
+    return collectNoteData(child, content, link, fields, tasks, currentSection);
+  });
+}
+
+function headingText(node: PhrasingContent): string {
+  if ("children" in node) return node.children.map(headingText).join("");
+  if (node.type === "text" || node.type === "inlineCode") return node.value;
+  return "alt" in node ? (node.alt ?? "") : "";
 }
 
 function readTask(
   node: ListItem,
   content: string,
   link: DataviewLink,
+  section: DataviewLink,
   children: DataviewTask[]
 ): DataviewTask | undefined {
   const first = node.children[0];
@@ -199,6 +225,14 @@ function readTask(
   if (!match) return;
   const [, status, text] = match;
   const completed = status.toLowerCase() === "x";
+  const annotation =
+    /\[due::\s*(\d{4}-\d{2}-\d{2})\s*\]|\(due::\s*(\d{4}-\d{2}-\d{2})\s*\)/i.exec(
+      text
+    );
+  const shorthand = /(?:📅|🗓️?)\s*(\d{4}-\d{2}-\d{2})(?!\d)/u.exec(text);
+  const due = dataviewDate(
+    annotation?.[1] ?? annotation?.[2] ?? shorthand?.[1]
+  );
   return {
     text,
     status,
@@ -208,6 +242,8 @@ function readTask(
       completed && children.every((child) => child.fullyCompleted),
     path: link.path,
     link,
+    section,
+    due: due ?? undefined,
     children,
   };
 }

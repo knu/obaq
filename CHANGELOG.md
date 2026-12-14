@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0
+- Run DataviewJS against a vault from `-e` or fenced blocks in Markdown.
+- Use `-l` to choose which query languages to run.  Markdown processing enables Bases and DataviewJS by default.  Use `-l bases` for untrusted input.
+- Query Dataview pages and tasks, including task sections and due dates, and render lists, tasks, tables, and custom views.
+- Render DataviewJS in `obaq-mode` for vaults explicitly trusted in Emacs.
+- Skip broken links when indexing a vault.
+
 ## 1.2.0
 - Improve compatibility with current Obsidian Bases syntax.
 - Support formula-to-formula references.
