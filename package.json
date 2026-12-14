@@ -50,6 +50,7 @@
     "dayjs": "^1.11.19",
     "gray-matter": "^4.0.3",
     "js-yaml": "^5.0.0",
+    "luxon": "^3.7.2",
     "mdast-util-from-markdown": "^2.0.3",
     "mdast-util-gfm-table": "^2.0.0",
     "mdast-util-to-markdown": "^2.1.2",
@@ -60,6 +61,7 @@
   },
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",
+    "@types/luxon": "^3.7.6",
     "@types/node": "^26.0.0",
     "@typescript-eslint/parser": "^8.52.0",
     "@typescript/native": "npm:typescript@^7.0.2",

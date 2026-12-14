@@ -1,6 +1,6 @@
 # obaq
 
-CLI query processor for Obsidian Bases
+CLI query processor for Obsidian Bases and DataviewJS
 
 This tool aims to process Base queries with compatibility against the Obsidian Bases specifications.
 For authoritative behavior and examples, refer to the official Obsidian documentation:
@@ -23,17 +23,40 @@ npm run build
 ## Usage
 
 ```sh
-obaq [-d VAULT_DIR] [-f FORMAT] (-e YAML | PATH.md)
+obaq [-d VAULT_DIR] [-f FORMAT] [-l LANGS] (-e QUERY | PATH.md)
 ```
 
 - `-d|--directory VAULT_DIR`: Path to the Obsidian vault directory (defaults to current directory, searches for vault root).
-- `-e|--eval YAML`: YAML query string or `@file.base` to load from file (use `@-` for stdin).
-- `-t|--this PATH`: File path to use as the `this` context for base queries.
-- `PATH.md`: Markdown file containing `\`\`\`base` blocks to evaluate and replace (use `-` for stdin).
-- `-f|--format FORMAT`: Output format: `json` (default for `-e`), `csv`, `md`, or `markdown` (default for `PATH.md`).
+- `-e|--eval QUERY`: Query text or `@FILE` to load from a file (use `@-` for stdin).
+- `-t|--this PATH`: Use this note as the current file when evaluating a query directly or reading Markdown from stdin.  Resolve the path from the working directory.
+- `-l|--language LANGS`: Enabled query languages (default `bases,dataviewjs`).  Use `-l bases` or `-l dataviewjs` to process only that language.
+- `PATH.md`: Markdown file containing fenced `base` or `dataviewjs` blocks to evaluate and replace (use `-` for stdin).
+- `-f|--format FORMAT`: Select `json`, `csv`, `md`, or `markdown`.  Bases queries passed to `-e` default to JSON.  DataviewJS queries and Markdown files default to Markdown.
 - `--title-width MODE`: Table width calculation for Markdown output: `markup` (default) or `title`.
 
 Specify either `-e/--eval` or a Markdown file.  You cannot use both at once.
+For `-e @FILE`, `.base`, `.yaml`, and `.yml` select Bases, and `.dvjs` and `.js` select DataviewJS.
+For inline queries, stdin, and files with other extensions, obaq detects Bases YAML mappings and otherwise uses DataviewJS.  Use `-l` with one language to select it explicitly.
+
+### DataviewJS
+
+```sh
+obaq -d vault -e 'dv.list(dv.pages("#project").file.link)'
+obaq -d vault -t vault/Dashboard.md -e @report.dvjs
+obaq vault/Dashboard.md
+obaq -l bases vault/Dashboard.md
+```
+
+DataviewJS runs with the CLI process's privileges.  Use `-l bases` when processing input you do not trust.
+DataviewJS defaults to Markdown output.  JSON contains an ordered array of render operations.  CSV requires a single `dv.table()` result per script or block.
+
+Scripts can query Markdown notes with `dv.current()`, `dv.page()`, `dv.pages()`, and `dv.pagePaths()`.
+Page sources support tags, folders, files, incoming and outgoing links, and boolean combinations.
+Page data includes frontmatter, standalone `field:: value` lines, tasks, tags, and links.  Results support DataArray operations such as `where`, `sort`, `groupBy`, and property access such as `dv.pages().file.name`.
+Use `dv.list()`, `dv.table()`, `dv.taskList()`, and the text render helpers to produce output.
+`dv.date()` and `dv.duration()` return Luxon values.  Use `await dv.io.load(path)` to read vault files and `await dv.view(path, input)` to run a custom view from `path.js` or `path/view.js` in the vault.
+
+This covers a subset of the DataviewJS API.  DQL queries and Obsidian's DOM and plugin APIs are outside this implementation.
 
 ## Output Format
 

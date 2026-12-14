@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import { readFile } from "node:fs/promises";
-import { dirname, relative, resolve } from "node:path";
+import { dirname, extname, relative, resolve } from "node:path";
 import { stdin } from "node:process";
 import { load } from "js-yaml";
 import { parseVault } from "./parser.js";
 import { executeQuery } from "./query.js";
+import { createDataviewRuntime, formatDataviewResult } from "./dataview.js";
 import { findVaultRoot } from "./vault-finder.js";
 import { replaceBaseCodeBlocks } from "./markdown.js";
 import {
@@ -13,7 +14,9 @@ import {
   SUPPORTED_FORMATS,
   type OutputFormat,
 } from "./output.js";
-import type { BaseQuery, ObsidianFile } from "./types.js";
+import type { BaseQuery, ObsidianFile, QueryLanguage } from "./types.js";
+
+const languages = ["bases", "dataviewjs"] as const;
 
 async function main() {
   let values: {
@@ -21,6 +24,8 @@ async function main() {
     directory?: string;
     e?: string;
     eval?: string;
+    l?: string;
+    language?: string;
     f?: string;
     format?: string;
     "title-width"?: string;
@@ -48,6 +53,8 @@ async function main() {
         directory: { type: "string" },
         e: { type: "string" },
         eval: { type: "string" },
+        l: { type: "string" },
+        language: { type: "string" },
         f: { type: "string" },
         format: { type: "string" },
         "title-width": { type: "string" },
@@ -79,19 +86,20 @@ async function main() {
   }
 
   const vaultDir = values.d || values.directory;
-  const queryYaml = values.e || values.eval;
+  const querySource = values.e ?? values.eval;
   const markdownPath = positionals[0];
-  const formatOverride = values.f || values.format;
+  const formatOverride = (values.f || values.format) as
+    OutputFormat | undefined;
   const titleWidth = values["title-width"] ?? "markup";
   const thisPath = values.t || values.this;
   const viewName = values.v || values.view;
 
-  if (!queryYaml && !markdownPath) {
+  if (querySource === undefined && !markdownPath) {
     printHelp(version);
     process.exit(1);
   }
 
-  if (queryYaml && markdownPath) {
+  if (querySource !== undefined && markdownPath) {
     console.error(
       "Error: you can only specify either -e/--eval or a Markdown file."
     );
@@ -103,20 +111,11 @@ async function main() {
     process.exit(1);
   }
 
-  const format = (formatOverride ||
-    (markdownPath ? "markdown" : "json")) as OutputFormat;
-
   if (titleWidth !== "markup" && titleWidth !== "title") {
     console.error("Error: --title-width must be 'markup' or 'title'.");
     process.exit(1);
   }
 
-  const markdownInput =
-    markdownPath === "-"
-      ? await readStdin()
-      : markdownPath
-        ? await readFile(markdownPath, "utf-8")
-        : "";
   const markdownDir =
     markdownPath === "-"
       ? process.cwd()
@@ -127,7 +126,7 @@ async function main() {
   const startDir = vaultDir ? resolve(vaultDir) : markdownDir;
   const resolvedDir = await findVaultRoot(startDir);
 
-  if (!SUPPORTED_FORMATS.includes(format)) {
+  if (formatOverride && !SUPPORTED_FORMATS.includes(formatOverride)) {
     console.error(
       `Error: format must be one of: ${SUPPORTED_FORMATS.join(", ")}`
     );
@@ -135,36 +134,52 @@ async function main() {
   }
 
   try {
+    const enabled = parseLanguages(values.l ?? values.language);
+    const query =
+      querySource === undefined
+        ? undefined
+        : await readEvalQuery(querySource, enabled);
+    const markdownInput =
+      markdownPath === "-"
+        ? await readStdin()
+        : markdownPath
+          ? await readFile(markdownPath, "utf-8")
+          : "";
     const files = await parseVault(resolvedDir);
-    const thisFile = markdownPath
-      ? findThisFile(files, resolvedDir, markdownPath)
-      : thisPath
-        ? resolveThisFile(files, resolvedDir, thisPath)
-        : undefined;
-    if (queryYaml) {
-      let resolvedQuery = queryYaml;
-      if (resolvedQuery.startsWith("@")) {
-        const path = resolvedQuery.slice(1);
-        if (path === "-") {
-          resolvedQuery = await readStdin();
-        } else {
-          const filePath = resolve(path);
-          resolvedQuery = await readFile(filePath, "utf-8");
-        }
-      }
-
-      const query = load(resolvedQuery) as BaseQuery;
-      const result = executeQuery(files, query, thisFile, viewName);
+    const thisFile =
+      markdownPath && markdownPath !== "-"
+        ? findThisFile(files, resolvedDir, markdownPath)
+        : thisPath
+          ? resolveThisFile(files, resolvedDir, thisPath)
+          : undefined;
+    if (query?.language === "dataviewjs") {
+      const runtime = createDataviewRuntime({
+        files,
+        vaultRoot: resolvedDir,
+        thisFile,
+        titleWidth,
+      });
+      const output = await runtime.execute(query.source, query.filename);
       console.log(
-        formatResult(result, format, { titleWidth: titleWidth as any })
+        formatDataviewResult(output, formatOverride ?? "markdown", {
+          titleWidth,
+        })
+      );
+    } else if (query?.language === "bases") {
+      const result = executeQuery(files, query.value, thisFile, viewName);
+      console.log(
+        formatResult(result, formatOverride ?? "json", { titleWidth })
       );
     } else {
       const output = await replaceBaseCodeBlocks(markdownInput, {
         files,
-        format,
+        format: formatOverride ?? "markdown",
         baseDir: markdownDir,
         thisFile,
-        titleWidth: titleWidth as any,
+        titleWidth,
+        vaultRoot: resolvedDir,
+        languages: enabled,
+        filename: markdownPath === "-" ? "<stdin>" : markdownPath,
         view: viewName,
         readStdin: markdownPath === "-" ? undefined : readStdin,
       });
@@ -174,6 +189,83 @@ async function main() {
     console.error("Error:", error instanceof Error ? error.message : error);
     process.exit(1);
   }
+}
+
+function parseLanguages(input: string | undefined): ReadonlySet<QueryLanguage> {
+  if (input === undefined) return new Set(languages);
+  const enabled = new Set<QueryLanguage>();
+  for (const name of input.split(",").map((name) => name.trim())) {
+    if (name !== "bases" && name !== "dataviewjs") {
+      throw new Error(
+        "--language must contain bases, dataviewjs, or both (comma-separated)."
+      );
+    }
+    enabled.add(name);
+  }
+  return enabled;
+}
+
+type EvalQuery =
+  | { language: "bases"; value: BaseQuery }
+  | { language: "dataviewjs"; source: string; filename?: string };
+
+async function readEvalQuery(
+  argument: string,
+  enabled: ReadonlySet<QueryLanguage>
+): Promise<EvalQuery> {
+  const path = argument.startsWith("@") ? argument.slice(1) : undefined;
+  const source =
+    path === "-"
+      ? await readStdin()
+      : path === undefined
+        ? argument
+        : await readFile(resolve(path), "utf-8");
+  const extension = extname(path ?? "").toLowerCase();
+  const language = [".base", ".yaml", ".yml"].includes(extension)
+    ? "bases"
+    : [".dvjs", ".js"].includes(extension)
+      ? "dataviewjs"
+      : enabled.size === 1
+        ? [...enabled][0]
+        : undefined;
+  if (language && !enabled.has(language)) {
+    throw new Error(
+      `The query language ${language} is disabled by --language.`
+    );
+  }
+  if (language === "bases") {
+    const value = load(source) ?? {};
+    if (!isMapping(value))
+      throw new Error("A Bases query must be a YAML mapping.");
+    return { language, value };
+  }
+  if (!language) {
+    let value: unknown;
+    try {
+      value = load(source) ?? {};
+    } catch {
+      // A script with JavaScript syntax can fail to parse as YAML.
+    }
+    if (
+      isMapping(value) &&
+      Object.keys(value).every((key) => /^[a-zA-Z_]\w*$/.test(key))
+    ) {
+      return { language: "bases", value };
+    }
+  }
+  return {
+    language: "dataviewjs",
+    source,
+    filename: path === "-" ? "<stdin>" : path,
+  };
+}
+
+function isMapping(value: unknown): value is BaseQuery {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    Object.getPrototypeOf(value) === Object.prototype
+  );
 }
 
 async function readStdin(): Promise<string> {
@@ -189,9 +281,6 @@ function findThisFile(
   vaultRoot: string,
   markdownPath: string
 ): ObsidianFile | undefined {
-  if (markdownPath === "-") {
-    return undefined;
-  }
   const relPath = relative(vaultRoot, resolve(markdownPath)).replace(
     /\\/g,
     "/"
@@ -216,11 +305,12 @@ function printHelp(version: string) {
   const formats = SUPPORTED_FORMATS.join("|");
   console.log(`obaq version ${version}
 
-Usage: obaq [options] (-e YAML | PATH.md)
+Usage: obaq [options] (-e QUERY | PATH.md)
 
 Options:
   -d, --directory VAULT_DIR   Vault directory (defaults to cwd and auto-detects)
-  -e, --eval YAML             YAML query string or @file.base (use @- for stdin)
+  -e, --eval QUERY            Query text or @FILE (use @- for stdin)
+  -l, --language LANGS        Enabled languages (default: bases,dataviewjs)
   -f, --format FORMAT         Output format: ${formats}
       --title-width MODE      Table width: markup|title (default: markup)
   -t, --this PATH             Use PATH as the "this" file context
@@ -231,6 +321,7 @@ Options:
 Notes:
   - Specify either -e/--eval or a Markdown file, not both.
   - Use "-" as PATH.md to read Markdown from stdin.
+  - DataviewJS executes JavaScript. Use only trusted input or select -l bases.
 `);
 }
 

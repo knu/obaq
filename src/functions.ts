@@ -55,13 +55,21 @@ export class Link {
     return this.equals(file as any);
   }
 
+  get markdownPath(): string {
+    return this.path;
+  }
+
+  get isEmbed(): boolean {
+    return false;
+  }
+
   toString(): string {
     const node: any = {
       type: "wikiLink",
-      value: this.path,
+      value: this.markdownPath,
       data: {
         alias: this.display,
-        permalink: this.path,
+        permalink: this.markdownPath,
       },
     };
 
@@ -71,7 +79,8 @@ export class Link {
 
     // mdast-util-wiki-link always adds the separator even without display text
     // Remove it if there's no display text
-    return this.display ? result : result.replace(/\|(?=\]\]$)/, "");
+    const link = this.display ? result : result.replace(/\|(?=\]\]$)/, "");
+    return this.isEmbed ? "!" + link : link;
   }
 
   equals(other: Link | { name: string } | string): boolean {

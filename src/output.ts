@@ -12,6 +12,7 @@ export type TitleWidthMode = "markup" | "title";
 
 export interface FormatOptions {
   titleWidth?: TitleWidthMode;
+  escapeWikiLinkPipes?: boolean;
 }
 
 export function formatResult(
@@ -62,19 +63,31 @@ function formatCSV(result: QueryResult): string {
 }
 
 function formatMarkdown(result: QueryResult, options: FormatOptions): string {
+  const wikiLinks = wikiLinkToMarkdown({
+    aliasDivider: options.escapeWikiLinkPipes ? "\\|" : "|",
+  });
+  const wikiLink = wikiLinks.handlers.wikiLink;
+  wikiLinks.handlers.wikiLink = (node, parent, state) => {
+    const { embed, alias } = node.data;
+    const link =
+      options.escapeWikiLinkPipes && !alias
+        ? { ...node, data: { ...node.data, alias: node.value } }
+        : node;
+    return (embed ? "!" : "") + wikiLink(link, parent, state);
+  };
   return toMarkdown(buildMarkdownTable(result), {
     extensions: [
       gfmTableToMarkdown({
         stringLength: createTableStringLength(options.titleWidth),
       }),
-      wikiLinkToMarkdown({ aliasDivider: "|" }),
+      wikiLinks,
     ] as any,
   }).trim();
 }
 
 function renderCellValue(value: unknown): any[] {
   if (value instanceof Link) {
-    return [wikiLinkNode(value.path, value.display)];
+    return [wikiLinkNode(value.markdownPath, value.display, value.isEmbed)];
   }
 
   if (typeof value === "string") {
@@ -117,13 +130,14 @@ function parseMarkdownLink(text: string): { text: string; url: string } | null {
   return { text: label, url };
 }
 
-function wikiLinkNode(path: string, display?: string): any {
+function wikiLinkNode(path: string, display?: string, embed = false): any {
   return {
     type: "wikiLink",
     value: path,
     data: {
       alias: display,
       permalink: path,
+      embed,
     },
   };
 }

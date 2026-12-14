@@ -190,10 +190,10 @@ async function scanDirectory(
       fileObj.setEmbedResolver(extractEmbeds);
 
       const obsidianFile: ObsidianFile = {
+        ...frontmatter,
         file: fileObj as ObsidianFile["file"],
         content,
         note: frontmatter,
-        ...frontmatter,
       };
 
       files.push(obsidianFile);

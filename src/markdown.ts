@@ -3,9 +3,11 @@ import { resolve } from "node:path";
 import { load } from "js-yaml";
 import { remark } from "remark";
 import remarkParse from "remark-parse";
+import type { Nodes } from "mdast";
+import { createDataviewRuntime, formatDataviewResult } from "./dataview.js";
 import { executeQuery } from "./query.js";
 import { formatResult, type OutputFormat } from "./output.js";
-import type { BaseQuery, ObsidianFile } from "./types.js";
+import type { BaseQuery, ObsidianFile, QueryLanguage } from "./types.js";
 
 interface ReplaceOptions {
   files: ObsidianFile[];
@@ -16,6 +18,9 @@ interface ReplaceOptions {
   titleWidth?: "markup" | "title";
   readStdin?: () => Promise<string>;
   readFile?: (path: string) => Promise<string>;
+  vaultRoot?: string;
+  languages?: ReadonlySet<QueryLanguage>;
+  filename?: string;
 }
 
 export async function replaceBaseCodeBlocks(
@@ -24,49 +29,62 @@ export async function replaceBaseCodeBlocks(
 ): Promise<string> {
   const fileReader =
     options.readFile ?? ((path: string) => readFile(path, "utf-8"));
-  const tree = remark().use(remarkParse).parse(markdown) as any;
-  const blocks = collectBaseBlocks(tree);
-  if (blocks.length === 0) return markdown;
-
-  const frontmatterEnd = detectFrontmatterEnd(markdown);
+  const frontmatterEnd = detectFrontmatterEnd(markdown) ?? 0;
+  const source =
+    markdown.slice(0, frontmatterEnd).replace(/[^\r\n]/g, " ") +
+    markdown.slice(frontmatterEnd);
+  const tree = remark().use(remarkParse).parse(source);
+  const blocks = collectQueryBlocks(
+    tree,
+    options.languages ?? new Set<QueryLanguage>(["bases"])
+  );
   const lineOffsets = buildLineOffsets(markdown);
-  const replacements = await Promise.all(
-    blocks.map(async (block) => {
-      const queryYaml = await resolveQuerySource(block.content ?? "", {
+  const replacements: { start: number; end: number; rendered: string }[] = [];
+  let dataview: ReturnType<typeof createDataviewRuntime> | undefined;
+  for (const block of blocks) {
+    const start = getOffset(block.start, lineOffsets);
+    const end = getOffset(block.end, lineOffsets);
+    let result: string;
+    if (block.lang === "dataviewjs") {
+      dataview ??= createDataviewRuntime({
+        ...options,
+        vaultRoot: options.vaultRoot ?? options.baseDir,
+      });
+      const filename =
+        options.filename ?? options.thisFile?.file.path ?? "<markdown>";
+      const output = await dataview.execute(
+        block.content,
+        `${filename}:${block.start.line}`
+      );
+      result = formatDataviewResult(output, options.format, options);
+    } else {
+      const queryYaml = await resolveQuerySource(block.content, {
         baseDir: options.baseDir,
         readFile: fileReader,
         readStdin: options.readStdin,
       });
       const query = load(queryYaml) as BaseQuery;
-      const result = executeQuery(
+      const queryResult = executeQuery(
         options.files,
         query,
         options.thisFile,
         options.view
       );
-      const rendered =
-        options.format === "md" || options.format === "markdown"
-          ? formatResult(result, "markdown", {
-              titleWidth: options.titleWidth,
-            })
-          : wrapFenced(formatResult(result, options.format), options.format);
-
-      const start = getOffset(block.start, lineOffsets);
-      const end = getOffset(block.end, lineOffsets);
-      if (frontmatterEnd !== undefined && start < frontmatterEnd) {
-        return null;
-      }
-      return { start, end, rendered };
-    })
-  );
-
-  return applyReplacements(
-    markdown,
-    replacements.filter(
-      (item): item is { start: number; end: number; rendered: string } =>
-        Boolean(item)
-    )
-  );
+      result = formatResult(queryResult, options.format, options);
+    }
+    const markdownFormat =
+      options.format === "md" || options.format === "markdown";
+    let rendered =
+      markdownFormat || !result ? result : wrapFenced(result, options.format);
+    if (block.lang === "dataviewjs") {
+      const lineStart = lineOffsets[block.start.line - 1];
+      const prefix = markdown.slice(lineStart, start).replace(/[^\s>]/g, " ");
+      const newline = markdown.includes("\r\n") ? "\r\n" : "\n";
+      rendered = rendered.replace(/\n/g, newline + prefix);
+    }
+    replacements.push({ start, end, rendered });
+  }
+  return applyReplacements(markdown, replacements);
 }
 
 async function resolveQuerySource(
@@ -94,33 +112,36 @@ async function resolveQuerySource(
   return options.readFile(filePath);
 }
 
-function collectBaseBlocks(node: any) {
+function collectQueryBlocks(
+  node: Nodes,
+  languages: ReadonlySet<QueryLanguage>
+) {
   const blocks: {
+    lang: "base" | "dataviewjs";
     start: Position;
     end: Position;
     content: string;
   }[] = [];
 
-  visit(node, (child) => {
-    if (child?.type === "code" && child.lang === "base" && child.position) {
+  function visit(child: Nodes) {
+    if (
+      child.type === "code" &&
+      child.position &&
+      ((child.lang === "base" && languages.has("bases")) ||
+        (child.lang === "dataviewjs" && languages.has("dataviewjs")))
+    ) {
       blocks.push({
+        lang: child.lang,
         start: child.position.start,
         end: child.position.end,
         content: child.value ?? "",
       });
-    }
-  });
-
-  return blocks;
-}
-
-function visit(node: any, fn: (child: any) => void) {
-  fn(node);
-  if (node?.children) {
-    for (const child of node.children) {
-      visit(child, fn);
+    } else if ("children" in child) {
+      child.children.forEach(visit);
     }
   }
+  visit(node);
+  return blocks;
 }
 
 type Position = { line: number; column: number; offset?: number };
@@ -158,11 +179,17 @@ function applyReplacements(
 }
 
 function wrapFenced(content: string, lang: string): string {
-  return ["```" + lang, content, "```"].join("\n");
+  let length = 2;
+  for (const [run] of content.matchAll(/`+/g))
+    length = Math.max(length, run.length);
+  const fence = "`".repeat(length + 1);
+  return [fence + lang, content, fence].join("\n");
 }
 
 function detectFrontmatterEnd(text: string): number | undefined {
-  const match = text.match(/^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)\r?\n/);
+  const match = text.match(
+    /^---\r?\n(?:[\s\S]*?\r?\n)?(?:---|\.\.\.)(?:\r?\n|$)/
+  );
   if (!match) return undefined;
   return match[0].length;
 }

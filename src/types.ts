@@ -1,3 +1,5 @@
+export type QueryLanguage = "bases" | "dataviewjs";
+
 export interface BaseQuery {
   filters?: Filter;
   formulas?: Record<string, string>;
