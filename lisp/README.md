@@ -26,6 +26,7 @@ Key bindings (in `obsidian-mode` via `obaq-buffer-mode`):
 
 - `C-c C-q v` Enter `gfm-view-mode` and enable `obaq-view-mode`
 - `C-c C-q t` Toggle the block at point
+- `C-c C-q i` Update the vault index and refresh displayed query results
 - `C-c C-q a` Toggle all blocks
 - `C-c C-q c` Clear rendered output (restore all blocks)
 - `C-c C-q q` Toggle `obaq-buffer-mode`
@@ -33,9 +34,21 @@ Key bindings (in `obsidian-mode` via `obaq-buffer-mode`):
 Key bindings (in `gfm-view-mode` via `obaq-view-mode`):
 
 - `q`   Exit `obaq-view-mode` and restore blocks
+- `I`   Update the vault index and refresh displayed query results
 - `RET` Follow link at point (`obsidian-follow-link-at-point`)
 - `TAB` Next link (`markdown-next-link`)
 - `S-TAB` Previous link (`markdown-previous-link`)
+
+### Refresh the vault index
+
+With an indexed CLI, ordinary rendering reads the last committed index.
+Run `M-x obaq-mode-update-index` to update it.  Emacs remains available
+during the update, and query results already displayed in the current
+buffer refresh when it succeeds.  This command requires an `obaq` CLI
+with the `index` subcommand.
+
+To keep the index current while editing, run `obaq watch` for the vault.
+Re-render a block with `C-c C-q r` to read the latest indexed data.
 
 ## Customization
 

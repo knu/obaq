@@ -641,15 +641,87 @@ If all blocks are replaced, restore all.  Otherwise, replace all."
         (obaq-mode--render-block-auto block))
     (user-error "No renderable blocks found")))
 
+(defun obaq-mode--query-regions (regions)
+  "Return the query regions in rendered REGIONS."
+  (cl-remove-if-not
+   (lambda (region)
+     (obaq-mode--raw-query-block-p (plist-get region :raw)))
+   regions))
+
+(defun obaq-mode--refresh-query-regions (regions)
+  "Refresh rendered query REGIONS without running formatters."
+  (save-excursion
+    (dolist (region (reverse regions))
+      (let ((start (plist-get region :start)))
+        (obaq-mode--restore-region region)
+        (goto-char start)
+        (when-let* ((block (obaq-mode--block-at-point)))
+          (obaq-mode--apply-rendered block (obaq-mode--render-block block)))))
+    (obaq-mode--refresh-display (point-min) (point-max))))
+
+(defun obaq-mode--index-finished (source file process event)
+  "Handle an index PROCESS EVENT for SOURCE visiting FILE."
+  (let ((status (process-status process)))
+    (when (memq status '(exit signal failed))
+      (let ((output (process-buffer process)))
+        (unwind-protect
+            (let ((summary (with-current-buffer output
+                             (string-trim (buffer-string)))))
+              (if (and (eq status 'exit) (zerop (process-exit-status process)))
+                  (condition-case error
+                      (progn
+                        (when (buffer-live-p source)
+                          (with-current-buffer source
+                            (when (equal file buffer-file-name)
+                              (when-let* ((regions (obaq-mode--query-regions
+                                                   (obaq-mode--rendered-regions))))
+                                (obaq-mode--refresh-query-regions regions)))))
+                        (message "%s" (if (string-empty-p summary)
+                                          "Obaq index updated"
+                                        summary)))
+                    (error (message "Obaq index updated.  Refresh failed: %s"
+                                    (error-message-string error))))
+                (message "Obaq index update failed: %s"
+                         (if (string-empty-p summary)
+                             (string-trim event)
+                           summary))))
+          (kill-buffer output))))))
+
+;;;###autoload
+(defun obaq-mode-update-index ()
+  "Update the current vault index and refresh displayed query results.
+Run the index update asynchronously.  When it succeeds, re-render
+query results already displayed in the buffer that started it."
+  (interactive)
+  (let* ((vault (or (bound-and-true-p obsidian-directory)
+                    (user-error "No Obsidian vault configured")))
+         (default-directory (file-name-as-directory (expand-file-name vault)))
+         (command (obaq-mode--resolve-command))
+         (process-environment (default-value 'process-environment))
+         (sentinel (apply-partially #'obaq-mode--index-finished
+                                    (current-buffer) buffer-file-name))
+         (output (generate-new-buffer " *obaq-index*")))
+    (condition-case error
+        (unless (make-process :name "obaq-index"
+                              :buffer output
+                              :command (list command "index" "-d"
+                                             (file-local-name default-directory))
+                              :connection-type 'pipe
+                              :noquery t
+                              :file-handler t
+                              :sentinel sentinel)
+          (user-error "Could not start Obaq index update"))
+      (error
+       (kill-buffer output)
+       (signal (car error) (cdr error))))
+    (message "Updating Obaq index...")))
+
 ;;;###autoload
 (defun obaq-mode-refresh-all ()
   "Refresh all renderable blocks in the current buffer."
   (interactive)
   (let* ((regions (obaq-mode--rendered-regions))
-         (query-regions (cl-remove-if-not
-                         (lambda (region)
-                           (obaq-mode--raw-query-block-p (plist-get region :raw)))
-                         regions)))
+         (query-regions (obaq-mode--query-regions regions)))
     (cond
      ((obaq-mode--rendering-as-view-p)
       (save-excursion
@@ -657,14 +729,7 @@ If all blocks are replaced, restore all.  Otherwise, replace all."
         (obaq-mode--render-all)
         (obaq-mode--refresh-display (point-min) (point-max))))
      (query-regions
-      (save-excursion
-        (dolist (region (reverse query-regions))
-          (let ((start (plist-get region :start)))
-            (obaq-mode--restore-region region)
-            (goto-char start)
-            (when-let* ((block (obaq-mode--block-at-point)))
-              (obaq-mode--apply-rendered block (obaq-mode--render-block block)))))
-        (obaq-mode--refresh-display (point-min) (point-max))))
+      (obaq-mode--refresh-query-regions query-regions))
      (regions
       (obaq-mode--refresh-display (point-min) (point-max))
       (message "No query blocks to refresh in non-view mode"))
@@ -679,6 +744,7 @@ If all blocks are replaced, restore all.  Otherwise, replace all."
     (define-key map (kbd "C-c C-q v") #'obaq-view-enter)
     (define-key map (kbd "C-c C-q t") #'obaq-mode-toggle-block)
     (define-key map (kbd "C-c C-q r") #'obaq-mode-refresh-block)
+    (define-key map (kbd "C-c C-q i") #'obaq-mode-update-index)
     (define-key map (kbd "C-c C-q u") #'obaq-mode-restore-block)
     (define-key map (kbd "C-c C-q q") #'obaq-buffer-mode)
     map)
@@ -690,6 +756,7 @@ If all blocks are replaced, restore all.  Otherwise, replace all."
     (define-key map (kbd "TAB") #'markdown-next-link)
     (define-key map (kbd "<backtab>") #'markdown-previous-link)
     (define-key map (kbd "q") #'obaq-view-quit)
+    (define-key map (kbd "I") #'obaq-mode-update-index)
     map)
   "Keymap for obaq-view-mode.")
 
