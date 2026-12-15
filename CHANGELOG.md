@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.1
 - Escape wikilink alias separators in Bases Markdown tables so links stay in one cell.
 
 ## 1.4.0
