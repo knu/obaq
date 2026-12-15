@@ -52,11 +52,13 @@ function setupBacklinks(targetFile: ObsidianFile, allFiles: ObsidianFile[]) {
 export async function visitVaultFiles(
   root: string,
   visit: VisitVaultFile,
-  scope?: string
+  scope?: string,
+  beforeDirectory?: (path: string) => void
 ): Promise<void> {
   async function directory(path: string) {
     let entries;
     try {
+      beforeDirectory?.(relative(root, path));
       entries = await readdir(path, { withFileTypes: true });
     } catch (error) {
       if (path !== root && missingPath(error)) return;

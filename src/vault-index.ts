@@ -40,8 +40,17 @@ export async function loadVault(vault: string, update = false) {
   return files;
 }
 
-export async function indexVault(vault: string, changed?: ReadonlySet<string>) {
-  return updateIndex(vault, await vaultIndexPath(vault), changed);
+export async function indexVault(
+  vault: string,
+  changed?: ReadonlySet<string>,
+  beforeDirectory?: (path: string) => void
+) {
+  return updateIndex(
+    vault,
+    await vaultIndexPath(vault),
+    changed,
+    beforeDirectory
+  );
 }
 
 async function vaultIndexPath(vault: string) {
@@ -89,7 +98,8 @@ function isReady(db: DatabaseSync) {
 async function updateIndex(
   vault: string,
   index: string,
-  changed?: ReadonlySet<string>
+  changed?: ReadonlySet<string>,
+  beforeDirectory?: (path: string) => void
 ) {
   await mkdir(dirname(index), { recursive: true, mode: 0o700 });
   const { DatabaseSync } = await import("node:sqlite");
@@ -112,7 +122,12 @@ async function updateIndex(
       const initialized = isReady(db);
       const scopes =
         initialized && changed ? topLevelPaths(changed) : [undefined];
-      const changes = await scanIndexChanges(vault, db, scopes);
+      const changes = await scanIndexChanges(
+        vault,
+        db,
+        scopes,
+        beforeDirectory
+      );
       db.exec("BEGIN IMMEDIATE");
       try {
         // Another process may have completed a newer scan while file IO was
@@ -151,7 +166,8 @@ function topLevelPaths(paths: ReadonlySet<string>) {
 async function scanIndexChanges(
   vault: string,
   db: DatabaseSync,
-  scopes: (string | undefined)[]
+  scopes: (string | undefined)[],
+  beforeDirectory?: (path: string) => void
 ) {
   const scopedPaths = db.prepare(
     "SELECT path FROM files WHERE path = ? OR (path >= ? AND path < ?)"
@@ -189,7 +205,8 @@ async function scanIndexChanges(
         }
         removed.delete(path);
       },
-      scope
+      scope,
+      beforeDirectory
     );
   }
   return { updated, removed, reused };

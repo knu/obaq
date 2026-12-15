@@ -79,6 +79,14 @@ test("watch updates changed files and tracks directory moves", async (t) => {
       : undefined
   );
 
+  // Replacing a file can leave a file-level watcher on its old inode.
+  await rm(initial);
+  await waitFor(async () =>
+    (await output("dataviewjs", notesQuery)).includes("First.md")
+      ? undefined
+      : true
+  );
+
   // Move a directory with existing contents into the watched tree.
   const imported = join(root, "Imported");
   await mkdir(imported);
@@ -95,7 +103,6 @@ test("watch updates changed files and tracks directory moves", async (t) => {
   });
 
   await rename(join(vault, "Imported"), join(vault, "Moved"));
-  await rm(initial);
   await waitFor(async () => {
     const results = await output("dataviewjs", notesQuery);
     const attachments = await output("bases", attachmentsQuery);
