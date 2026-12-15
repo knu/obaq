@@ -1,4 +1,4 @@
-import { readFile, readdir, stat } from "node:fs/promises";
+import { lstat, readFile, readdir, stat } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { join, relative, dirname, basename, extname } from "node:path";
 import matter from "gray-matter";
@@ -11,24 +11,24 @@ import { VaultFile, type ObsidianFile } from "./types.js";
 const tagPattern =
   /(^|[^\p{L}\p{N}_/])#((?=[\p{L}\p{N}_/-]*[\p{L}_/-])[\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+)*)/gu;
 
-type LoadVaultFile = (
+type VisitVaultFile = (
   path: string,
   stats: Stats,
   read: () => Promise<ObsidianFile>
-) => Promise<ObsidianFile>;
+) => Promise<void>;
 
-export async function parseVault(
-  vaultPath: string,
-  loadFile: LoadVaultFile = (_path, _stats, read) => read()
-): Promise<ObsidianFile[]> {
+export async function parseVault(vaultPath: string): Promise<ObsidianFile[]> {
   const files: ObsidianFile[] = [];
-  await scanDirectory(vaultPath, vaultPath, files, loadFile);
+  await visitVaultFiles(vaultPath, async (_path, _stats, read) => {
+    files.push(await read());
+  });
+  return addVaultBacklinks(files);
+}
 
-  // Setup backlinks by providing access to all files
+export function addVaultBacklinks(files: ObsidianFile[]): ObsidianFile[] {
   for (const file of files) {
     setupBacklinks(file, files);
   }
-
   return files;
 }
 
@@ -49,42 +49,54 @@ function setupBacklinks(targetFile: ObsidianFile, allFiles: ObsidianFile[]) {
   });
 }
 
-async function scanDirectory(
-  basePath: string,
-  currentPath: string,
-  files: ObsidianFile[],
-  loadFile: LoadVaultFile
+export async function visitVaultFiles(
+  root: string,
+  visit: VisitVaultFile,
+  scope?: string
 ): Promise<void> {
-  const entries = await readdir(currentPath, { withFileTypes: true });
-
-  for (const entry of entries) {
-    if (entry.name.startsWith(".")) continue;
-
-    const fullPath = join(currentPath, entry.name);
-
-    if (entry.isDirectory()) {
-      await scanDirectory(basePath, fullPath, files, loadFile);
-    } else {
-      const stats = await stat(fullPath).catch(
-        (error: NodeJS.ErrnoException) => {
-          if (
-            error.code === "ENOENT" ||
-            error.code === "ENOTDIR" ||
-            error.code === "ELOOP"
-          ) {
-            return undefined;
-          }
-          throw error;
-        }
-      );
-      if (!stats?.isFile()) continue;
-
-      const path = relative(basePath, fullPath);
-      files.push(
-        await loadFile(path, stats, () => parseFile(fullPath, path, stats))
-      );
+  async function directory(path: string) {
+    let entries;
+    try {
+      entries = await readdir(path, { withFileTypes: true });
+    } catch (error) {
+      if (path !== root && missingPath(error)) return;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      const child = join(path, entry.name);
+      if (entry.isDirectory()) await directory(child);
+      else await file(child);
     }
   }
+
+  async function file(fullPath: string) {
+    const stats = await stat(fullPath).catch(ignoreMissingPath);
+    if (!stats?.isFile()) return;
+
+    const path = relative(root, fullPath);
+    try {
+      await visit(path, stats, () => parseFile(fullPath, path, stats));
+    } catch (error) {
+      if (!missingPath(error)) throw error;
+    }
+  }
+
+  if (scope === undefined) return directory(root);
+  const path = join(root, scope);
+  const entry = await lstat(path).catch(ignoreMissingPath);
+  if (entry?.isDirectory()) await directory(path);
+  else if (entry) await file(path);
+}
+
+function missingPath(error: unknown) {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP";
+}
+
+function ignoreMissingPath(error: unknown) {
+  if (!missingPath(error)) throw error;
+  return undefined;
 }
 
 async function parseFile(

@@ -13,7 +13,7 @@ https://help.obsidian.md/formulas
 
 ## Installation
 
-Requires Node.js 22 or later.
+Requires Node.js 22.13 or later in the 22.x line, or Node.js 23.4 or later.
 
 ```sh
 npm install
@@ -23,8 +23,9 @@ npm run build
 ## Usage
 
 ```sh
-obaq [run] [-d VAULT_DIR] [-f FORMAT] [-l LANGS] (-e QUERY | PATH.md)
+obaq [run] [--update] [-d VAULT_DIR] [-f FORMAT] [-l LANGS] (-e QUERY | PATH.md)
 obaq index [-d VAULT_DIR]
+obaq watch [-d VAULT_DIR]
 ```
 
 - `-d|--directory VAULT_DIR`: Path to the Obsidian vault directory (defaults to current directory, searches for vault root).
@@ -42,18 +43,29 @@ For inline queries, stdin, and files with other extensions, obaq detects Bases Y
 
 ### Index a vault
 
-Build an index before querying a large vault:
+The first query builds the index.  After that, queries read the last committed
+index without scanning the vault.  Use `--update` to reconcile the index before
+running a query, or `index` to reconcile without running a query.
 
 ```sh
 obaq index -d vault
-obaq run -d vault vault/Dashboard.md
+obaq run --update -d vault vault/Dashboard.md
 ```
 
-Once the index exists, Bases and DataviewJS queries reuse parsed notes and
-refresh added, changed, and deleted notes. Run `obaq index` again to update
-the index without evaluating a query. Unindexed vaults are read directly.
+To keep the index current while editing notes, run `watch` in a separate terminal:
 
-The index requires Node.js 22.13 or later and uses Node's built-in SQLite.
+```sh
+obaq watch -d vault
+```
+
+Wait for `Watching vault:` before using the index.  The watcher reconciles on
+startup, then updates files or directories reported by the operating system.
+Stop it with Ctrl+C.  Queries can read the index while it updates.  Use
+`--update` to pick up changes outside the watched tree, including changes to
+external symlink targets.  Start the watcher or build the index first when
+querying through a tool with a short timeout, such as Critty.
+
+The index uses Node's built-in SQLite.
 It stores local copies of parsed note data in `$XDG_CACHE_HOME/obaq/vaults`
 (default `~/.cache/obaq/vaults`). The cache can be deleted to recover disk
 space and built again with `obaq index`.

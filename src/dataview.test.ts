@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
@@ -58,6 +58,7 @@ async function makeVault(t: import("node:test").TestContext) {
 function obaq(vault: string, args: string[], input?: string) {
   return spawnSync(process.execPath, [cli, "-d", vault, ...args], {
     encoding: "utf8",
+    env: { ...process.env, XDG_CACHE_HOME: join(dirname(vault), "cache") },
     input,
     timeout: 5000,
   });
@@ -96,7 +97,7 @@ test("DataviewJS -e queries pages, inline metadata, links, tasks, and dates", as
   ]);
 });
 
-test("the vault index preserves query output and refreshes changed notes", async (t) => {
+test("queries reuse the vault index until an explicit refresh", async (t) => {
   const { root, vault } = await makeVault(t);
   await writeFile(
     join(vault, "Dashboard.md"),
@@ -160,26 +161,28 @@ test("the vault index preserves query output and refreshes changed notes", async
   assert.match(coldBases, /Project/);
   assert.match(coldBases, /projects\/active/);
   assert.match(coldBases, /notes\.txt/);
-  assert.match(run(indexArgs), /2 updated, 0 unchanged, 0 removed/);
   assert.equal(run(dataviewArgs), coldDataview);
   assert.equal(run(basesArgs), coldBases);
-  assert.match(run(indexArgs), /0 updated, 2 unchanged, 0 removed/);
+  assert.match(run(indexArgs), /0 updated, 4 unchanged, 0 removed/);
 
   await writeFile(
     join(vault, "Notes", "2025-04-03.md"),
     "Score:: 15\n\n## Reopened\n\n- [ ] Revised 📅 2025-05-06\n  - [x] Child\n"
   );
   await writeFile(join(vault, "New.md"), "#added\n");
-  const updated = run(dataviewArgs);
+  assert.equal(run(dataviewArgs), coldDataview);
+  assert.equal(run(basesArgs), coldBases);
+  const updated = run([...dataviewArgs, "--update"]);
   assert.match(updated, /Reopened/);
   assert.match(updated, /2025-05-06/);
   assert.match(updated, /New/);
   assert.doesNotMatch(updated, /Active tasks/);
   assert.doesNotMatch(run(basesArgs), /Project/);
-  assert.match(run(indexArgs), /0 updated, 3 unchanged, 0 removed/);
+  assert.match(run(indexArgs), /0 updated, 5 unchanged, 0 removed/);
 
   await rm(join(vault, "Notes", "2025-04-03.md"));
-  assert.match(run(indexArgs), /0 updated, 2 unchanged, 1 removed/);
+  assert.equal(run(dataviewArgs), updated);
+  assert.match(run(indexArgs), /0 updated, 4 unchanged, 1 removed/);
   assert.doesNotMatch(run(dataviewArgs), /Reopened/);
 });
 

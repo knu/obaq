@@ -4,7 +4,8 @@ import { readFile } from "node:fs/promises";
 import { dirname, extname, relative, resolve } from "node:path";
 import { stdin } from "node:process";
 import { load } from "js-yaml";
-import { loadVault } from "./vault-index.js";
+import { indexVault, loadVault } from "./vault-index.js";
+import { watchVault } from "./vault-watch.js";
 import { executeQuery } from "./query.js";
 import { createDataviewRuntime, formatDataviewResult } from "./dataview.js";
 import { findVaultRoot } from "./vault-finder.js";
@@ -20,7 +21,8 @@ const languages = ["bases", "dataviewjs"] as const;
 
 async function main(args: string[]) {
   const [command, ...rest] = args;
-  if (command === "index") return runIndex(rest);
+  if (command === "index" || command === "watch")
+    return runIndexCommand(command, rest);
   const queryArgs = command === "run" ? rest : args;
 
   let values: {
@@ -33,6 +35,7 @@ async function main(args: string[]) {
     f?: string;
     format?: string;
     "title-width"?: string;
+    update?: boolean;
     t?: string;
     this?: string;
     v?: string;
@@ -63,6 +66,7 @@ async function main(args: string[]) {
         f: { type: "string" },
         format: { type: "string" },
         "title-width": { type: "string" },
+        update: { type: "boolean" },
         t: { type: "string" },
         this: { type: "string" },
         v: { type: "string" },
@@ -150,7 +154,7 @@ async function main(args: string[]) {
         : markdownPath
           ? await readFile(markdownPath, "utf-8")
           : "";
-    const { files } = await loadVault(resolvedDir);
+    const files = await loadVault(resolvedDir, values.update);
     const thisFile =
       markdownPath && markdownPath !== "-"
         ? findThisFile(files, resolvedDir, markdownPath)
@@ -196,7 +200,7 @@ async function main(args: string[]) {
   }
 }
 
-async function runIndex(args: string[]) {
+async function runIndexCommand(command: "index" | "watch", args: string[]) {
   try {
     const { values } = parseArgs({
       args,
@@ -206,13 +210,28 @@ async function runIndex(args: string[]) {
       },
     });
     if (values.help) {
-      console.log("Usage: obaq index [-d VAULT_DIR]");
+      console.log(`Usage: obaq ${command} [-d VAULT_DIR]`);
       return;
     }
     const root = await findVaultRoot(
       resolve(values.directory ?? process.cwd())
     );
-    const { reused, updated, removed } = await loadVault(root, true);
+    if (command === "watch") {
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+      try {
+        await watchVault(root, controller.signal, () =>
+          console.log(`Watching vault: ${root}`)
+        );
+      } finally {
+        process.off("SIGINT", stop);
+        process.off("SIGTERM", stop);
+      }
+      return;
+    }
+    const { reused, updated, removed } = await indexVault(root);
     console.log(
       `Vault index: ${updated} updated, ${reused} unchanged, ${removed} removed`
     );
@@ -338,6 +357,7 @@ function printHelp(version: string) {
 
 Usage: obaq [run] [options] (-e QUERY | PATH.md)
        obaq index [-d VAULT_DIR]
+       obaq watch [-d VAULT_DIR]
 
 Options:
   -d, --directory VAULT_DIR   Vault directory (defaults to cwd and auto-detects)
@@ -345,6 +365,7 @@ Options:
   -l, --language LANGS        Enabled languages (default: bases,dataviewjs)
   -f, --format FORMAT         Output format: ${formats}
       --title-width MODE      Table width: markup|title (default: markup)
+      --update                Update the vault index before running the query
   -t, --this PATH             Use PATH as the "this" file context
   -v, --view NAME             Use the named view from the base
       --version               Show version
