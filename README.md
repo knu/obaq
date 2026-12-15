@@ -23,7 +23,8 @@ npm run build
 ## Usage
 
 ```sh
-obaq [-d VAULT_DIR] [-f FORMAT] [-l LANGS] (-e QUERY | PATH.md)
+obaq [run] [-d VAULT_DIR] [-f FORMAT] [-l LANGS] (-e QUERY | PATH.md)
+obaq index [-d VAULT_DIR]
 ```
 
 - `-d|--directory VAULT_DIR`: Path to the Obsidian vault directory (defaults to current directory, searches for vault root).
@@ -34,9 +35,28 @@ obaq [-d VAULT_DIR] [-f FORMAT] [-l LANGS] (-e QUERY | PATH.md)
 - `-f|--format FORMAT`: Select `json`, `csv`, `md`, or `markdown`.  Bases queries passed to `-e` default to JSON.  DataviewJS queries and Markdown files default to Markdown.
 - `--title-width MODE`: Table width calculation for Markdown output: `markup` (default) or `title`.
 
+`run` is the default command. Existing invocations such as `obaq PATH.md` still work.
 Specify either `-e/--eval` or a Markdown file.  You cannot use both at once.
 For `-e @FILE`, `.base`, `.yaml`, and `.yml` select Bases, and `.dvjs` and `.js` select DataviewJS.
 For inline queries, stdin, and files with other extensions, obaq detects Bases YAML mappings and otherwise uses DataviewJS.  Use `-l` with one language to select it explicitly.
+
+### Index a vault
+
+Build an index before querying a large vault:
+
+```sh
+obaq index -d vault
+obaq run -d vault vault/Dashboard.md
+```
+
+Once the index exists, Bases and DataviewJS queries reuse parsed notes and
+refresh added, changed, and deleted notes. Run `obaq index` again to update
+the index without evaluating a query. Unindexed vaults are read directly.
+
+The index requires Node.js 22.13 or later and uses Node's built-in SQLite.
+It stores local copies of parsed note data in `$XDG_CACHE_HOME/obaq/vaults`
+(default `~/.cache/obaq/vaults`). The cache can be deleted to recover disk
+space and built again with `obaq index`.
 
 ### DataviewJS
 

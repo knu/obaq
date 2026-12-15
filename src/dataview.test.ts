@@ -96,6 +96,93 @@ test("DataviewJS -e queries pages, inline metadata, links, tasks, and dates", as
   ]);
 });
 
+test("the vault index preserves query output and refreshes changed notes", async (t) => {
+  const { root, vault } = await makeVault(t);
+  await writeFile(
+    join(vault, "Dashboard.md"),
+    "# Dashboard\n\n![[notes.txt]]\n"
+  );
+  const indexArgs = ["index", "-d", vault];
+  function run(args: string[]) {
+    const result = spawnSync(process.execPath, [cli, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, XDG_CACHE_HOME: join(root, "cache") },
+      timeout: 5000,
+    });
+    assert.equal(result.status, 0, result.stderr || String(result.error ?? ""));
+    return result.stdout;
+  }
+  const dataviewArgs = [
+    "run",
+    "-d",
+    vault,
+    "-l",
+    "dataviewjs",
+    "-t",
+    join(vault, "Dashboard.md"),
+    "-e",
+    [
+      'dv.list(dv.pagePaths("[[]]"));',
+      "dv.list(dv.current().file.outlinks);",
+      'const note = dv.page("Notes/2025-04-03.md");',
+      "if (note) {",
+      "  dv.paragraph(note.score);",
+      "  const tasks = note.file.tasks;",
+      "  const parent = tasks.find(t => t.children.length);",
+      "  dv.paragraph(parent.due.toISODate());",
+      "  dv.paragraph(parent.section.subpath);",
+      "  dv.paragraph(parent.children[0] === tasks[1]);",
+      "  dv.taskList(tasks, false);",
+      "}",
+      'dv.list(dv.pages("#added").file.name);',
+    ].join("\n"),
+  ];
+  const basesArgs = [
+    "-d",
+    vault,
+    "-l",
+    "bases",
+    "-e",
+    [
+      'filters: \'file.hasTag("projects") || file.name == "Dashboard"\'',
+      "views:",
+      "  - type: table",
+      "    order: [file.name, file.size, file.ctime, file.mtime, file.tags, file.links, file.embeds, file.backlinks, note.title]",
+    ].join("\n"),
+  ];
+  const coldDataview = run(dataviewArgs.slice(1));
+  assert.equal(run(dataviewArgs), coldDataview);
+  const coldBases = run(basesArgs);
+  assert.match(coldDataview, /Active tasks/);
+  assert.match(coldDataview, /2025-04-04/);
+  assert.match(coldDataview, /Child/);
+  assert.match(coldDataview, /notes\.txt/);
+  assert.match(coldBases, /Project/);
+  assert.match(coldBases, /projects\/active/);
+  assert.match(coldBases, /notes\.txt/);
+  assert.match(run(indexArgs), /2 updated, 0 unchanged, 0 removed/);
+  assert.equal(run(dataviewArgs), coldDataview);
+  assert.equal(run(basesArgs), coldBases);
+  assert.match(run(indexArgs), /0 updated, 2 unchanged, 0 removed/);
+
+  await writeFile(
+    join(vault, "Notes", "2025-04-03.md"),
+    "Score:: 15\n\n## Reopened\n\n- [ ] Revised 📅 2025-05-06\n  - [x] Child\n"
+  );
+  await writeFile(join(vault, "New.md"), "#added\n");
+  const updated = run(dataviewArgs);
+  assert.match(updated, /Reopened/);
+  assert.match(updated, /2025-05-06/);
+  assert.match(updated, /New/);
+  assert.doesNotMatch(updated, /Active tasks/);
+  assert.doesNotMatch(run(basesArgs), /Project/);
+  assert.match(run(indexArgs), /0 updated, 3 unchanged, 0 removed/);
+
+  await rm(join(vault, "Notes", "2025-04-03.md"));
+  assert.match(run(indexArgs), /0 updated, 2 unchanged, 1 removed/);
+  assert.doesNotMatch(run(dataviewArgs), /Reopened/);
+});
+
 test("Markdown detects both block languages and can select either one", async (t) => {
   const { vault } = await makeVault(t);
   const path = join(vault, "Dashboard.md");

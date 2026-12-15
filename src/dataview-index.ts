@@ -69,6 +69,32 @@ export interface DataviewTask {
   children: DataviewTask[];
 }
 
+interface TaskSection {
+  heading: string;
+}
+
+interface ParsedTask {
+  text: string;
+  status: string;
+  section?: TaskSection;
+  due?: string;
+  children: ParsedTask[];
+}
+
+interface ParsedNote {
+  fields: Map<string, string[]>;
+  tasks: ParsedTask[];
+}
+
+export const parsedDataviewNotes = new WeakMap<ObsidianFile, ParsedNote>();
+
+export function parseDataviewNote(note: ObsidianFile): ParsedNote {
+  const fields = new Map<string, string[]>();
+  const tasks: ParsedTask[] = [];
+  collectNoteData(fromMarkdown(note.content), note.content, fields, tasks);
+  return { fields, tasks };
+}
+
 interface DataviewFile {
   path: string;
   folder: string;
@@ -149,17 +175,16 @@ function inlineValue(text: string) {
 function collectNoteData(
   node: Root | RootContent,
   content: string,
-  link: DataviewLink,
-  fields: Map<string, unknown[]>,
-  tasks: DataviewTask[],
-  section = link
-): DataviewTask[] {
+  fields: Map<string, string[]>,
+  tasks: ParsedTask[],
+  section?: TaskSection
+): ParsedTask[] {
   if (node.type === "listItem") {
     const position = tasks.length;
     const children = node.children.flatMap((child) =>
-      collectNoteData(child, content, link, fields, tasks, section)
+      collectNoteData(child, content, fields, tasks, section)
     );
-    const task = readTask(node, content, link, section, children);
+    const task = readTask(node, content, section, children);
     if (!task) return children;
     tasks.splice(position, 0, task);
     return [task];
@@ -174,7 +199,7 @@ function collectNoteData(
       if (!field) continue;
       const name = field[1].trim();
       const entries = fields.get(name) ?? [];
-      entries.push(inlineValue(field[2].trim()));
+      entries.push(field[2].trim());
       fields.set(name, entries);
     }
     return [];
@@ -189,17 +214,10 @@ function collectNoteData(
   let currentSection = section;
   return node.children.flatMap((child) => {
     if (child.type === "heading") {
-      const heading = child.children.map(headingText).join("");
-      currentSection = new DataviewLink(
-        link.path,
-        false,
-        undefined,
-        "header",
-        heading
-      );
+      currentSection = { heading: child.children.map(headingText).join("") };
       return [];
     }
-    return collectNoteData(child, content, link, fields, tasks, currentSection);
+    return collectNoteData(child, content, fields, tasks, currentSection);
   });
 }
 
@@ -212,10 +230,9 @@ function headingText(node: PhrasingContent): string {
 function readTask(
   node: ListItem,
   content: string,
-  link: DataviewLink,
-  section: DataviewLink,
-  children: DataviewTask[]
-): DataviewTask | undefined {
+  section: TaskSection | undefined,
+  children: ParsedTask[]
+): ParsedTask | undefined {
   const first = node.children[0];
   const start = first?.position?.start.offset;
   const end = first?.position?.end.offset;
@@ -226,26 +243,16 @@ function readTask(
   );
   if (!match) return;
   const [, status, text] = match;
-  const completed = status.toLowerCase() === "x";
   const annotation =
     /\[due::\s*(\d{4}-\d{2}-\d{2})\s*\]|\(due::\s*(\d{4}-\d{2}-\d{2})\s*\)/i.exec(
       text
     );
   const shorthand = /(?:📅|🗓️?)\s*(\d{4}-\d{2}-\d{2})(?!\d)/u.exec(text);
-  const due = dataviewDate(
-    annotation?.[1] ?? annotation?.[2] ?? shorthand?.[1]
-  );
   return {
     text,
     status,
-    checked: status !== " ",
-    completed,
-    fullyCompleted:
-      completed && children.every((child) => child.fullyCompleted),
-    path: link.path,
-    link,
     section,
-    due: due ?? undefined,
+    due: annotation?.[1] ?? annotation?.[2] ?? shorthand?.[1],
     children,
   };
 }
@@ -253,21 +260,52 @@ function readTask(
 function makePage(note: ObsidianFile): DataviewPage {
   const file = note.file;
   const link = new DataviewLink(file.path);
-  const fields = new Map<string, unknown[]>();
-  const tasks: DataviewTask[] = [];
-  collectNoteData(
-    fromMarkdown(note.content),
-    note.content,
-    link,
-    fields,
-    tasks
-  );
+  const parsed = parsedDataviewNotes.get(note) ?? parseDataviewNote(note);
+  const tasksBySource = new Map<ParsedTask, DataviewTask>();
+  const sections = new Map<TaskSection, DataviewLink>();
+  function makeTask(source: ParsedTask): DataviewTask {
+    const cached = tasksBySource.get(source);
+    if (cached) return cached;
+    const { text, status, section: taskSection, due } = source;
+    const completed = status.toLowerCase() === "x";
+    const children = source.children.map(makeTask);
+    let section = link;
+    if (taskSection) {
+      section =
+        sections.get(taskSection) ??
+        new DataviewLink(
+          file.path,
+          false,
+          undefined,
+          "header",
+          taskSection.heading
+        );
+      sections.set(taskSection, section);
+    }
+    const task = {
+      text,
+      status,
+      checked: status !== " ",
+      completed,
+      fullyCompleted:
+        completed && children.every((child) => child.fullyCompleted),
+      path: file.path,
+      link,
+      section,
+      due: dataviewDate(due) ?? undefined,
+      children,
+    };
+    tasksBySource.set(source, task);
+    return task;
+  }
+  const tasks = parsed.tasks.map(makeTask);
   const frontmatter = metadataValue(file.frontmatter) as Record<
     string,
     unknown
   >;
   const properties = Object.entries(frontmatter);
-  for (const [key, values] of fields) {
+  for (const [key, rawValues] of parsed.fields) {
+    const values = rawValues.map(inlineValue);
     const all = Object.hasOwn(frontmatter, key)
       ? [frontmatter[key], ...values]
       : values;

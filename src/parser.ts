@@ -1,4 +1,5 @@
 import { readFile, readdir, stat } from "node:fs/promises";
+import type { Stats } from "node:fs";
 import { join, relative, dirname, basename, extname } from "node:path";
 import matter from "gray-matter";
 import { fromMarkdown } from "mdast-util-from-markdown";
@@ -10,9 +11,18 @@ import { VaultFile, type ObsidianFile } from "./types.js";
 const tagPattern =
   /(^|[^\p{L}\p{N}_/])#((?=[\p{L}\p{N}_/-]*[\p{L}_/-])[\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+)*)/gu;
 
-export async function parseVault(vaultPath: string): Promise<ObsidianFile[]> {
+type LoadVaultFile = (
+  path: string,
+  stats: Stats,
+  read: () => Promise<ObsidianFile>
+) => Promise<ObsidianFile>;
+
+export async function parseVault(
+  vaultPath: string,
+  loadFile: LoadVaultFile = (_path, _stats, read) => read()
+): Promise<ObsidianFile[]> {
   const files: ObsidianFile[] = [];
-  await scanDirectory(vaultPath, vaultPath, files);
+  await scanDirectory(vaultPath, vaultPath, files, loadFile);
 
   // Setup backlinks by providing access to all files
   for (const file of files) {
@@ -42,7 +52,8 @@ function setupBacklinks(targetFile: ObsidianFile, allFiles: ObsidianFile[]) {
 async function scanDirectory(
   basePath: string,
   currentPath: string,
-  files: ObsidianFile[]
+  files: ObsidianFile[],
+  loadFile: LoadVaultFile
 ): Promise<void> {
   const entries = await readdir(currentPath, { withFileTypes: true });
 
@@ -52,12 +63,8 @@ async function scanDirectory(
     const fullPath = join(currentPath, entry.name);
 
     if (entry.isDirectory()) {
-      await scanDirectory(basePath, fullPath, files);
+      await scanDirectory(basePath, fullPath, files, loadFile);
     } else {
-      const ext = extname(entry.name).slice(1); // Remove leading dot
-      const relativePath = relative(basePath, fullPath);
-      const folderPath = dirname(relativePath);
-      const fileName = basename(relativePath, extname(entry.name));
       const stats = await stat(fullPath).catch(
         (error: NodeJS.ErrnoException) => {
           if (
@@ -72,146 +79,156 @@ async function scanDirectory(
       );
       if (!stats?.isFile()) continue;
 
-      let content = "";
-      let frontmatter: Record<string, unknown> = {};
-
-      // Only parse frontmatter for .md files
-      if (ext === "md") {
-        const fileContent = await readFile(fullPath, "utf-8");
-        const parsed = matter(fileContent);
-        content = parsed.content;
-
-        for (const [key, value] of Object.entries(parsed.data)) {
-          frontmatter[key] = value;
-        }
-      }
-
-      const properties =
-        frontmatter.title === undefined
-          ? { ...frontmatter, title: relativePath }
-          : frontmatter;
-
-      const fileTags = extractFileTags(
-        frontmatter,
-        ext === "md" ? content : ""
+      const path = relative(basePath, fullPath);
+      files.push(
+        await loadFile(path, stats, () => parseFile(fullPath, path, stats))
       );
-
-      const extractLinksFromText = (text: string): Link[] => {
-        const links: Link[] = [];
-        const tree = parseMarkdownTree(text);
-
-        const visit = (node: any) => {
-          if (node.type === "ofmWikilink") {
-            links.push(
-              new Link(
-                buildOfmPath(node),
-                extractOfmAlias(text, node) ?? undefined
-              )
-            );
-          }
-          if (node.children) {
-            node.children.forEach(visit);
-          }
-        };
-
-        visit(tree);
-        return links;
-      };
-
-      const extractEmbedsFromText = (text: string): Link[] => {
-        const embeds: Link[] = [];
-        const tree = parseMarkdownTree(text);
-        const visit = (node: any) => {
-          if (node.type === "ofmWikiembedding") {
-            embeds.push(
-              new Link(
-                buildOfmPath(node),
-                extractOfmAlias(text, node) ?? undefined
-              )
-            );
-          }
-          if (node.type === "image" && typeof node.url === "string") {
-            embeds.push(new Link(node.url, node.alt || undefined));
-          }
-          if (node.children) {
-            node.children.forEach(visit);
-          }
-        };
-
-        visit(tree);
-        return embeds;
-      };
-
-      const extractLinks = () => {
-        const links: Link[] = [];
-
-        for (const value of Object.values(frontmatter)) {
-          if (typeof value === "string" && value.includes("[[")) {
-            links.push(...extractLinksFromText(value));
-          }
-        }
-
-        // Extract links from markdown content
-        if (ext === "md" && content) {
-          links.push(...extractLinksFromText(content));
-        }
-
-        return links;
-      };
-
-      const extractEmbeds = () => {
-        const embeds: Link[] = [];
-
-        for (const value of Object.values(frontmatter)) {
-          if (typeof value !== "string") continue;
-          if (value.includes("![[")) {
-            embeds.push(...extractEmbedsFromText(value));
-          }
-          if (value.includes("![")) {
-            embeds.push(...extractEmbedsFromText(value));
-          }
-        }
-
-        if (ext === "md" && content) {
-          embeds.push(...extractEmbedsFromText(content));
-        }
-
-        return embeds.filter((embed, index, all) => {
-          return (
-            all.findIndex(
-              (candidate) =>
-                candidate.path === embed.path &&
-                candidate.display === embed.display
-            ) === index
-          );
-        });
-      };
-
-      const fileObj = new VaultFile({
-        name: fileName,
-        folder: folderPath === "." ? "" : folderPath,
-        path: relativePath,
-        ext,
-        size: stats.size,
-        ctime: stats.birthtime,
-        mtime: stats.mtime,
-        properties,
-        frontmatter,
-        tags: fileTags,
-      });
-      fileObj.setLinkResolver(extractLinks);
-      fileObj.setEmbedResolver(extractEmbeds);
-
-      const obsidianFile: ObsidianFile = {
-        ...properties,
-        file: fileObj as ObsidianFile["file"],
-        content,
-        note: properties,
-      };
-
-      files.push(obsidianFile);
     }
   }
+}
+
+async function parseFile(
+  fullPath: string,
+  relativePath: string,
+  stats: Stats
+): Promise<ObsidianFile> {
+  const ext = extname(relativePath).slice(1);
+  let content = "";
+  let frontmatter: Record<string, unknown> = {};
+
+  // Only parse frontmatter for .md files
+  if (ext === "md") {
+    const fileContent = await readFile(fullPath, "utf-8");
+    const parsed = matter(fileContent);
+    content = parsed.content;
+
+    for (const [key, value] of Object.entries(parsed.data)) {
+      frontmatter[key] = value;
+    }
+  }
+
+  const extractLinksFromText = (text: string): Link[] => {
+    const links: Link[] = [];
+    const tree = parseMarkdownTree(text);
+
+    const visit = (node: any) => {
+      if (node.type === "ofmWikilink") {
+        links.push(
+          new Link(buildOfmPath(node), extractOfmAlias(text, node) ?? undefined)
+        );
+      }
+      if (node.children) {
+        node.children.forEach(visit);
+      }
+    };
+
+    visit(tree);
+    return links;
+  };
+
+  const extractEmbedsFromText = (text: string): Link[] => {
+    const embeds: Link[] = [];
+    const tree = parseMarkdownTree(text);
+    const visit = (node: any) => {
+      if (node.type === "ofmWikiembedding") {
+        embeds.push(
+          new Link(buildOfmPath(node), extractOfmAlias(text, node) ?? undefined)
+        );
+      }
+      if (node.type === "image" && typeof node.url === "string") {
+        embeds.push(new Link(node.url, node.alt || undefined));
+      }
+      if (node.children) {
+        node.children.forEach(visit);
+      }
+    };
+
+    visit(tree);
+    return embeds;
+  };
+
+  const extractLinks = () => {
+    const links: Link[] = [];
+
+    for (const value of Object.values(frontmatter)) {
+      if (typeof value === "string" && value.includes("[[")) {
+        links.push(...extractLinksFromText(value));
+      }
+    }
+
+    // Extract links from markdown content
+    if (ext === "md" && content) {
+      links.push(...extractLinksFromText(content));
+    }
+
+    return links;
+  };
+
+  const extractEmbeds = () => {
+    const embeds: Link[] = [];
+
+    for (const value of Object.values(frontmatter)) {
+      if (typeof value !== "string") continue;
+      if (value.includes("![[")) {
+        embeds.push(...extractEmbedsFromText(value));
+      }
+      if (value.includes("![")) {
+        embeds.push(...extractEmbedsFromText(value));
+      }
+    }
+
+    if (ext === "md" && content) {
+      embeds.push(...extractEmbedsFromText(content));
+    }
+
+    return embeds.filter((embed, index, all) => {
+      return (
+        all.findIndex(
+          (candidate) =>
+            candidate.path === embed.path && candidate.display === embed.display
+        ) === index
+      );
+    });
+  };
+
+  const note = makeVaultNote(
+    relativePath,
+    stats,
+    content,
+    frontmatter,
+    extractFileTags(frontmatter, content)
+  );
+  note.file.setLinkResolver(extractLinks);
+  note.file.setEmbedResolver(extractEmbeds);
+  return note;
+}
+
+export function makeVaultNote(
+  path: string,
+  stats: Pick<Stats, "size" | "birthtime" | "mtime">,
+  content: string,
+  frontmatter: Record<string, unknown>,
+  tags: string[]
+): ObsidianFile {
+  const ext = extname(path);
+  const folder = dirname(path);
+  const properties =
+    frontmatter.title === undefined
+      ? { ...frontmatter, title: path }
+      : frontmatter;
+  const file = new VaultFile({
+    name: basename(path, ext),
+    folder: folder === "." ? "" : folder,
+    path,
+    ext: ext.slice(1),
+    size: stats.size,
+    ctime: stats.birthtime,
+    mtime: stats.mtime,
+    properties,
+    frontmatter,
+    tags,
+  });
+  return { ...properties, file, content, note: properties };
 }
 
 function parseMarkdownTree(text: string) {

@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, extname, relative, resolve } from "node:path";
 import { stdin } from "node:process";
 import { load } from "js-yaml";
-import { parseVault } from "./parser.js";
+import { loadVault } from "./vault-index.js";
 import { executeQuery } from "./query.js";
 import { createDataviewRuntime, formatDataviewResult } from "./dataview.js";
 import { findVaultRoot } from "./vault-finder.js";
@@ -18,7 +18,11 @@ import type { BaseQuery, ObsidianFile, QueryLanguage } from "./types.js";
 
 const languages = ["bases", "dataviewjs"] as const;
 
-async function main() {
+async function main(args: string[]) {
+  const [command, ...rest] = args;
+  if (command === "index") return runIndex(rest);
+  const queryArgs = command === "run" ? rest : args;
+
   let values: {
     d?: string;
     directory?: string;
@@ -48,6 +52,7 @@ async function main() {
   }
   try {
     ({ values, positionals } = parseArgs({
+      args: queryArgs,
       options: {
         d: { type: "string" },
         directory: { type: "string" },
@@ -145,7 +150,7 @@ async function main() {
         : markdownPath
           ? await readFile(markdownPath, "utf-8")
           : "";
-    const files = await parseVault(resolvedDir);
+    const { files } = await loadVault(resolvedDir);
     const thisFile =
       markdownPath && markdownPath !== "-"
         ? findThisFile(files, resolvedDir, markdownPath)
@@ -188,6 +193,32 @@ async function main() {
   } catch (error) {
     console.error("Error:", error instanceof Error ? error.message : error);
     process.exit(1);
+  }
+}
+
+async function runIndex(args: string[]) {
+  try {
+    const { values } = parseArgs({
+      args,
+      options: {
+        directory: { type: "string", short: "d" },
+        help: { type: "boolean", short: "h" },
+      },
+    });
+    if (values.help) {
+      console.log("Usage: obaq index [-d VAULT_DIR]");
+      return;
+    }
+    const root = await findVaultRoot(
+      resolve(values.directory ?? process.cwd())
+    );
+    const { reused, updated, removed } = await loadVault(root, true);
+    console.log(
+      `Vault index: ${updated} updated, ${reused} unchanged, ${removed} removed`
+    );
+  } catch (error) {
+    console.error("Error:", error instanceof Error ? error.message : error);
+    process.exitCode = 1;
   }
 }
 
@@ -305,7 +336,8 @@ function printHelp(version: string) {
   const formats = SUPPORTED_FORMATS.join("|");
   console.log(`obaq version ${version}
 
-Usage: obaq [options] (-e QUERY | PATH.md)
+Usage: obaq [run] [options] (-e QUERY | PATH.md)
+       obaq index [-d VAULT_DIR]
 
 Options:
   -d, --directory VAULT_DIR   Vault directory (defaults to cwd and auto-detects)
@@ -319,6 +351,7 @@ Options:
   -h, --help                  Show this help
 
 Notes:
+  - Run is the default command when omitted.
   - Specify either -e/--eval or a Markdown file, not both.
   - Use "-" as PATH.md to read Markdown from stdin.
   - DataviewJS executes JavaScript. Use only trusted input or select -l bases.
@@ -332,4 +365,4 @@ async function readPackageVersion(): Promise<string> {
   return data.version ?? "unknown";
 }
 
-main();
+main(process.argv.slice(2));
