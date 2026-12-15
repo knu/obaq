@@ -5,6 +5,21 @@ import { createTableStringLength, formatResult } from "./output.js";
 import type { QueryResult } from "./types.js";
 
 describe("formatResult", () => {
+  it("escapes wikilink aliases in Markdown table cells", () => {
+    const result: QueryResult = {
+      columns: [{ id: "title", displayName: "Title" }],
+      rows: [
+        { title: new Link("Notes/Target.md", "Label") },
+        { title: new Link("Notes/Plain.md") },
+      ],
+    };
+
+    const markdown = formatResult(result, "markdown");
+
+    assert.ok(markdown.includes("[[Notes/Target.md\\|Label]]"));
+    assert.ok(markdown.includes("[[Notes/Plain.md\\|]]"));
+  });
+
   it("supports title width for links in markdown tables", () => {
     const result: QueryResult = {
       columns: [{ id: "title", displayName: "Title" }],

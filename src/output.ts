@@ -64,7 +64,7 @@ function formatCSV(result: QueryResult): string {
 
 function formatMarkdown(result: QueryResult, options: FormatOptions): string {
   const wikiLinks = wikiLinkToMarkdown({
-    aliasDivider: options.escapeWikiLinkPipes ? "\\|" : "|",
+    aliasDivider: "\\|",
   });
   const wikiLink = wikiLinks.handlers.wikiLink;
   wikiLinks.handlers.wikiLink = (node, parent, state) => {

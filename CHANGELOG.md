@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Escape wikilink alias separators in Bases Markdown tables so links stay in one cell.
+
 ## 1.4.0
 - Run Bases and DataviewJS queries against a persistent SQLite index.  The first query builds the index, and later queries read its last committed state without scanning the vault.  Use the new `run` subcommand or keep your existing command line.
 - Update the index with `obaq index`, add `--update` to a query to refresh it first, or leave `obaq watch` running to index changes as you edit.  For integrations with short timeouts, build the index before the first query.

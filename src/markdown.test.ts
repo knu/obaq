@@ -140,9 +140,9 @@ describe("replaceBaseCodeBlocks", () => {
       thisFile,
     });
 
-    assert.ok(output.includes("[[Note1|First Note]]"));
-    assert.ok(output.includes("[[Note2|ChatGPT/Note2.md]]"));
-    assert.ok(!output.includes("[[ChatGPT|ChatGPT Report]]"));
+    assert.ok(output.includes("[[Note1\\|First Note]]"));
+    assert.ok(output.includes("[[Note2\\|ChatGPT/Note2.md]]"));
+    assert.ok(!output.includes("[[ChatGPT\\|ChatGPT Report]]"));
     assert.ok(!output.includes("Third Note"));
   });
 
