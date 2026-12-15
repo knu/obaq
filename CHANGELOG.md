@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0
+- Run Bases and DataviewJS queries against a persistent SQLite index.  The first query builds the index, and later queries read its last committed state without scanning the vault.  Use the new `run` subcommand or keep your existing command line.
+- Update the index with `obaq index`, add `--update` to a query to refresh it first, or leave `obaq watch` running to index changes as you edit.  For integrations with short timeouts, build the index before the first query.
+- In Emacs, update the vault index and refresh displayed results with `C-c C-q i` in editing mode or `I` in viewing mode.  The update runs in the background.
+- The CLI requires Node.js 22.13 or later in the 22.x line, or Node.js 23.4 or later, for built-in SQLite support.
+
 ## 1.3.1
 - Render DataviewJS wikilinks to Markdown notes without the filename extension.
 - Use actual frontmatter for DataviewJS page titles so scripts can fall back to the note name.

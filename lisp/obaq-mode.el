@@ -28,7 +28,7 @@
 ;; Author: Akinori Musha <knu@iDaemons.org>
 ;; URL: https://github.com/knu/obaq
 ;; Keywords: obsidian, tools
-;; Version: 0.3.0
+;; Version: 0.4.0
 ;; Package-Requires: ((emacs "27.2"))
 
 ;;; Commentary:
